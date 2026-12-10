@@ -1,0 +1,148 @@
+# KN1DPy Development Log
+
+This log records significant development decisions and checkpoints. New entries are appended chronologically; prior entries are not rewritten to erase history.
+
+## 2026-12-09: Numerical Verification Baseline and A1 Checkpoint
+
+### Repository recovery
+
+- Recovered the `velocity-moments` development branch at base commit `bb22c87`.
+- At the start of this checkpoint, Git reported five previously developed, untracked numerical modules: `tests/test_maxwellian_moments.py`, `tests/test_production_velocity_grid.py`, `tests/test_velocity_cutoff_convergence.py`, `tests/test_velocity_space_quadrature.py`, and `tests/test_velocity_temperature_sensitivity.py`. They remain untracked and were not evaluated against the new systematic specification during this checkpoint.
+- The full regression run was blocked in the active `.venv`: `test_regression.py` requested the `snaptolshot` fixture, which was unavailable. The project Pixi test metadata declares `snaptol`; this checkpoint did not install or change dependencies. See ENV-001 in [`technical_debt.md`](technical_debt.md).
+
+### Development decisions
+
+- Redesign numerical verification systematically rather than extend the previous numerical tests incrementally.
+- Long-term objectives are improved numerical robustness and future extension beyond hydrogenic species to helium and argon.
+- Complete numerical verification before developing new atomic or molecular reaction physics. Atomic cross-section and molecular reaction-data accuracy remain outside the current verification scope.
+- Complete the production numerical architecture audit before implementing package tests. The audit identified coupling between physics setup and numerical transport, solver loops without outer iteration caps, species-specific moment calculations, and other items recorded in [`technical_debt.md`](technical_debt.md).
+- Complete A1 velocity-space geometry before starting A2 velocity-grid generation.
+- Defer production-code corrections until verification requirements and development priorities are formally established. A1 tests preserve justified failures rather than weakening them to match current behavior.
+
+### A1 result
+
+- Added `tests/numerics/test_velocity_geometry.py` for uniform/nonuniform geometry, origin boundary, cylindrical cell and domain volumes, axial symmetry, independent `vmag_squared`, zero-axial-center geometry, malformed inputs, and characterization of inputs unsupported by the current implementation.
+- Focused run with the existing repository `.venv` interpreter: **13 passed, 12 failed, 8 warnings in 0.60 seconds**. The passing cases verified the valid-grid geometry requirements, squared velocity magnitude, zero axial velocity as valid geometry, and unsupported-input characterization.
+- Failures record missing malformed-grid and dimensionality validation: the implementation accepts duplicate, nonmonotone, nonpositive, and nonfinite centers, while empty or undersized inputs can leak `IndexError`. The proposed `ValueError` contract is not currently documented and requires formal adoption. One-sided axial grids are mathematically constructible but unsupported by the class’s positive/negative index assumptions. Zero axial velocity is valid for geometry but rejected by downstream transport solvers.
+- Outstanding validation issue: NUM-001. No production code was changed.
+
+### Checkpoint state
+
+- **Branch:** `velocity-moments`.
+- **Base/current commit at checkpoint:** `bb22c87`; no commit was created.
+- **Test status:** A1 module run as recorded above. The existing regression suite remains blocked by the missing `snaptolshot` fixture in the active environment. Previous untracked numerical modules have not yet been assessed against the new specification.
+- **Outstanding blockers:** A1 input-validation contract needs adoption; NUM-001 remains open. The active regression environment blocker is ENV-001. Broader numerical and architectural issues are listed in [`technical_debt.md`](technical_debt.md).
+- **Next action at A1 checkpoint:** A2 velocity grid generation verification.
+
+## 2026-12-09: A2 Velocity Grid Generation Checkpoint
+
+### Verification decision
+
+- Prioritize a compact set of scientifically meaningful numerical tests over exhaustive checks of implementation details. Use detailed debugging and characterization when a correctness result or observed failure justifies it.
+- Keep fundamental numerical requirements distinct from implementation choices. Do not duplicate A1 geometry checks; test generated-grid properties needed to establish A2 correctness.
+
+### A2 result
+
+- Added `tests/numerics/test_velocity_grid_generation.py`, exercising the actual `KineticMesh.create_vr_vx_mesh` method using small synthetic temperature profiles.
+- Analytical uniform (`nv=4`, `Ti=[2,2.2]`) and nonuniform (`nv=2`, `Ti=[1,4]`) reference grids passed. Generated radial centers are finite, positive, ordered; axial centers are finite, ordered, and mirrored. Energy-bin insertion and `v0=sqrt(E0/Tnorm)` passed for the selected analytical case.
+- Focused run with the existing `.venv` interpreter: **3 passed, 1 failed in 0.42 seconds**. The temperature-normalization test expected the documented mean of the original ion temperature profile (`2.5`) with `E0=[1.5,2.5]`; production returned `2.25` because positive energy-bin values are included in the mean. Recorded as NUM-015. This confirms implementation behavior and a discrepancy with the method documentation; intended scientific semantics remain to be decided.
+- No production changes were made. A2 remains partially verified and open. A3 has not started.
+
+### Checkpoint state
+
+- **Branch:** `velocity-moments`, base/current commit `bb22c87`; no files staged or committed.
+- **A2 test status:** 3 passed, 1 failed, 0 warnings; failure tracked under NUM-015.
+- **Outstanding blockers:** NUM-001, NUM-007, and NUM-015 remain open; the regression environment blocker ENV-001 remains. The five earlier untracked numerical test modules have not been evaluated against the new systematic specification.
+- **Next action:** Resolve the A2 temperature-normalization contract and its verification before closing A2. Do not proceed to A3.
+
+## 2026-12-09: Combined A3-A5 Velocity-Moment Verification
+
+### Scope decision
+
+- Combine A3 numerical quadrature, A4 distribution functions and moments, and A5 normalization/dimensional consistency into one compact scientific verification activity because their analytical Maxwellian cases share the same finite-domain velocity integrals.
+- Keep the cases focused on stationary/drifting Maxwellians, supported H/D mass factors, equivalent physical distributions under different reference temperatures, and one fixed-domain refinement sequence. Defer exhaustive branch and malformed-input characterization.
+- Schedule A6 spatial grid generation together with Package B interpolation/remapping in the next phase. Neither A6 nor B was started here.
+
+### Verification result
+
+- Added `tests/numerics/test_velocity_moments.py`. The tests construct physical Maxwellians independently, transform them to normalized coordinates, and invoke production `KineticH2._compute_iteration_results` with a minimal synthetic solver state and zero rate table.
+- The analytical reference integrates the Gaussian exactly over the finite cylindrical domain, including truncation. It supplies density, flux, mean velocity, central thermal temperature, and pressure. Refinement keeps the physical domain fixed.
+- Focused run with the existing `.venv` interpreter: **4 passed in 0.04 seconds**. Stationary and drifting moments, H2/D2 mass-factor scaling, normalization invariance, and density/flux/temperature error reduction passed.
+- The tested path is the molecular result-moment calculation (`mass=2*mu*H_MASS`). Atomic H `_compile_results`, full solver-constructor normalization, and collision-operator moment effects were not tested: those paths are embedded in physics-coupled solver setup. This limitation is cross-referenced under ARCH-002/ARCH-003 rather than given a duplicate issue. NUM-015 remains open; this activity does not determine whether energy bins should affect `Tnorm`.
+- No production changes were made. A1/A2 tests and previous untracked numerical modules were not modified or evaluated.
+
+### Checkpoint state
+
+- **Branch:** `velocity-moments`, base/current commit `bb22c87`; no files staged or committed.
+- **Test status:** Only `tests/numerics/test_velocity_moments.py` was run: 4 passed in 0.04 seconds.
+- **Outstanding blockers:** NUM-001, NUM-007, NUM-015 and ENV-001 remain open; ARCH-002/ARCH-003 document blocked independent atomic/constructor paths. Previous five untracked numerical modules remain unevaluated under the systematic specification.
+- **Next action:** Plan the combined A6 spatial-grid and Package B interpolation/remapping verification. Do not begin either until analytical references and requirements are established.
+
+## 2026-12-09: Combined A6 and Package B Remapping Checkpoint
+
+### Verification result
+
+- Added `tests/numerics/test_mesh_remapping.py` with four cases: linear spatial interpolation; identity remapping; coarse-to-fine drifting-Maxwellian remapping; and remapping across equivalent physical domains with different `Tnorm` values.
+- The tests exercise production `utils.interp_1d`, `interp_fvrvxx`, its moment-correction path, `VSpace_Differentials`, and `KineticH2._compute_iteration_results` for physical-moment assessment. Finite-domain Gaussian references and the A3-A5 physical Maxwellian method are reused. Exact density conservation is distinguished from finite-resolution distribution/moment error.
+- Focused run with the existing `.venv` interpreter: **2 passed, 2 failed, 4 warnings in 0.32 seconds**. Linear interpolation passed. Coarse-to-fine remapping preserved density to roundoff, remained nonnegative, improved the piecewise-constant coarse reconstruction's distribution error, and met the cutoff-derived moment error budget. Identity and changed-normalization remaps produced NaNs in the default correction path, with divide-by-zero/invalid warnings from `compensate_distribution`; recorded as NUM-016.
+- NUM-008 and NUM-009 remain suspected, not confirmed. The failures occur during correction; intermediate overlap weights were not investigated. Full `KineticMesh.__init__` spatial grid generation remains blocked because it computes extent and spacing from physical rates (ARCH-004); only the independent linear spatial interpolation path was tested.
+- No production changes were made. A6 and B are partially verified; Package C and atomic physics work have not started.
+
+### Checkpoint state
+
+- **Branch:** `velocity-moments`, base/current commit `bb22c87`; no files staged or committed.
+- **Test status:** Only `tests/numerics/test_mesh_remapping.py` was run: 2 passed, 2 failed, 4 warnings in 0.32 seconds.
+- **Outstanding blockers:** NUM-001, NUM-007, NUM-015, NUM-016, ENV-001, ARCH-002 through ARCH-004, and suspected remapping issues NUM-008/NUM-009 remain open. Prior numerical modules remain unevaluated under the systematic requirements.
+- **Next action:** Investigate NUM-016's correction-path nonfinite behavior and decide whether `KineticMesh` needs a rate-independent spatial-grid interface before extending A6/B coverage. Do not proceed to Package C.
+
+## 2026-12-09: Package C Kinetic Transport Checkpoint
+
+### Verification result
+
+- Added `tests/numerics/test_kinetic_transport.py` with four cases covering collisionless propagation, pure absorption, constant source and combined source/loss, and spatial refinement.
+- The tests invoke the actual `KineticH` and `KineticH2` coefficient builders and zero-generation directional sweeps using small synthetic solver states with collision/rate evaluation disabled. H₂'s generation accumulator and dependent moment refresh are stubbed; its production coefficient construction and directional transport loops remain under test.
+- Positive-velocity inflow is prescribed at the left endpoint; negative-velocity inflow is zero at the right endpoint, matching the solver interface. The pure-absorption test confirms the trapezoidal attenuation factor `(1-eta/2)/(1+eta/2)` and verifies that the production mesh-spacing safeguard rejects a representative `eta>2` case. Constant source agrees with its exact linear solution; combined source/loss agrees with the exact discrete recurrence, and continuum solution errors decrease for 8, 16, and 32 spatial intervals.
+- Focused run with the existing `.venv` interpreter: **4 passed in 0.08 seconds**.
+- A no-collision H₂ harness attempt with `fH2_iterate=False` did not terminate because the outer loop lacks an exit branch when iteration is disabled. The run was stopped; this directly supports existing NUM-003. The final H₂ harness activates its convergence guard and stubs generation accumulation to avoid exercising that unrelated loop.
+- No production changes were made. Full collision-generation operators, rate-dependent setup, and integrated physical solver behavior remain unverified under Package C.
+
+### Checkpoint state
+
+- **Branch:** `velocity-moments`, base/current commit `bb22c87`; no files staged or committed.
+- **Test status:** Only `tests/numerics/test_kinetic_transport.py` was run: 4 passed in 0.08 seconds.
+- **Outstanding blockers:** NUM-002 through NUM-004 remain open; NUM-003 now records the no-iteration H₂ hang. NUM-001, NUM-007, NUM-015, NUM-016, ENV-001, ARCH-002 through ARCH-004, and suspected NUM-008/009 remain open. Collision-generation and integrated solver requirements are not verified.
+- **Next action:** Package C's zero-generation transport verification is complete with blocked collision-generation requirements. Do not proceed to Package D or atomic physics in this task.
+
+## 2026-12-09: Package D Solver-Convergence Assessment
+
+### Assessment result
+
+- Reviewed the H and H₂ collision-generation loops, species outer seed iterations, coupled `kn1d` iteration, density-change criteria, generation caps, and diagnostic exposure.
+- The generation loops check `max_gen` and raise when another generation remains significant. This does not bound the H/H₂ outer seed loops or the coupled H/H₂ loop. H₂'s outer loop only checks convergence when `fH2_iterate` is true; a no-iteration path can therefore remain unbounded (NUM-003). The coupled loop updates `SI` and only exits on a density-change criterion (NUM-004).
+- Convergence checks use normalized density changes; no solver-independent governing-equation residual is returned for comparison. Numerical diagnostics are coupled to `compute_errors` and `debrief` flags (NUM-005/NUM-006/NUM-012).
+- No `tests/numerics/test_solver_convergence.py` was created and no Package D test was run. A meaningful test would require either physical collision/rate setup or substantial stubbing of collision generations and solver state, which would bypass the convergence mechanism under assessment. No potentially unbounded pytest process was launched during this assessment.
+- No production changes were made. NUM-002 through NUM-006 and ARCH-002 were cross-referenced/updated; no duplicate debt item was added.
+
+### Checkpoint state
+
+- **Branch:** `velocity-moments`, base/current commit `bb22c87`; no files staged or committed.
+- **Test status:** No Package D test module created or run; no test result is claimed.
+- **Outstanding blockers:** NUM-002, NUM-003, NUM-004, NUM-005, NUM-006 and ARCH-002 prevent meaningful independent solver-control verification. A6/B remain closed as activities with documented deficiencies; NUM-016 remains open.
+- **Next action:** Establish a rate-independent iteration-operator interface, expose independent residuals, and add explicit outer/coupled iteration caps with defined nonconvergence outcomes before creating bounded Package D verification. Do not proceed to Package E or atomic physics.
+
+## 2026-12-09: Package E Global Particle-Balance Check
+
+### Verification result
+
+- Reused the Package C synthetic transport harness for one integrated conservation requirement; no separate solver or transport recurrence was implemented.
+- The new `tests/numerics/test_particle_balance.py` runs actual H/H₂ zero-generation transport and independently compares the boundary flux difference with the spatially trapezoidal integral of prescribed source minus calculated loss. This matches the endpoint-averaged transport stencil's discrete spatial integration.
+- The single focused test passed: **1 passed in 0.06 seconds**. Execution was bounded by a 30-second external subprocess timeout.
+- This result verifies only the synthetic constant source/loss balance. It does not verify production balance diagnostics, collision-generation conservation, or a full coupled physical case. No new technical-debt issue was identified.
+- No production changes were made. Atomic physics and Package E expansion remain out of scope.
+
+### Checkpoint state
+
+- **Branch:** `velocity-moments`, base/current commit `bb22c87`; no files staged or committed.
+- **Test status:** Only `tests/numerics/test_particle_balance.py` was run: 1 passed in 0.06 seconds with the external timeout configured to 30 seconds.
+- **Outstanding blockers:** Package D remains blocked by NUM-002 through NUM-006 and ARCH-002. Package E is partially verified only for synthetic global particle balance. NUM-016 remains open; other prior deficiencies are unchanged.
+- **Next action:** Consolidate the numerical verification suite and determine priorities for blocked solver-control and remapping work. Do not start atomic physics in this checkpoint.

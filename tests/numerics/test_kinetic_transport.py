@@ -1,0 +1,250 @@
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from KN1DPy.kinetic_h import CollisionType as HCollisionType
+from KN1DPy.kinetic_h import KineticH
+from KN1DPy.kinetic_h2 import KineticH2
+from KN1DPy.kinetic_mesh import KineticMesh
+from KN1DPy.make_dvr_dvx import VSpace_Differentials
+
+
+VR = np.array([0.5, 1.5])
+VX = np.array([-2.0, -1.0, 1.0, 2.0])
+
+
+def _build_solver(solver_name, x, nu, source_strength):
+    nvr = VR.size
+    nvx = VX.size
+    nx = x.size
+    differentials = VSpace_Differentials(VR, VX)
+    mesh = SimpleNamespace(x=x, vr=VR, vx=VX)
+    no_collisions_h = SimpleNamespace(
+        H_H_EL=False, H_P_EL=False, H2_H_EL=False, H_P_CX=False, SIMPLE_CX=False
+    )
+    no_collisions_h2 = SimpleNamespace(
+        H2_H2_EL=False, H2_P_EL=False, H2_H_EL=False, H2_P_CX=False, SIMPLE_CX=False
+    )
+    boundary = np.where(VX > 0.0, 0.8 + 0.1 * VX, 0.0)
+    incoming = np.zeros((nvr, nvx, nx))
+    incoming[:, VX > 0, 0] = boundary[VX > 0]
+    zero = np.zeros(nx)
+    gamma_wall = np.zeros((nvr, nvx, nx))
+
+    if solver_name == "H":
+        solver = KineticH.__new__(KineticH)
+        solver.mesh = mesh
+        solver.nvr, solver.nvx, solver.nx = nvr, nvx, nx
+        solver.vx_pos = np.flatnonzero(VX > 0)
+        solver.vx_neg = np.flatnonzero(VX < 0)
+        solver.vth = 1.0
+        solver.dvr_vol = differentials.dvr_vol
+        solver.dvx = differentials.dvx
+        solver.COLLISIONS = no_collisions_h
+        solver.original_H2_H_EL = False
+        solver.Internal = SimpleNamespace(
+            alpha_ion=np.full(nx, nu),
+            Sn=np.full((nvr, nvx, nx), source_strength / (np.sum(differentials.volume))),
+        )
+        solver.Errors = SimpleNamespace()
+        solver.debrief = 0
+        solver.debug = 0
+        solver.max_gen = 2
+        solver.truncate = 1e-8
+        solver.ni_correct = False
+        solver.return_f_gen0 = False
+        solver.return_all_generations = False
+        solver.return_fH_gen0 = False
+
+        def run():
+            with np.errstate(divide="ignore", invalid="ignore"):
+                return solver._run_iteration_scheme(incoming.copy(), zero.copy(), gamma_wall)[0]
+
+        return solver, incoming, boundary, run
+
+    solver = KineticH2.__new__(KineticH2)
+    solver.mesh = mesh
+    solver.nvr, solver.nvx, solver.nx = nvr, nvx, nx
+    solver.vx_pos = np.flatnonzero(VX > 0)
+    solver.vx_neg = np.flatnonzero(VX < 0)
+    solver.vth = 1.0
+    solver.dvr_vol = differentials.dvr_vol
+    solver.dvx = differentials.dvx
+    solver.COLLISIONS = no_collisions_h2
+    solver.original_H2_H_EL = False
+    # H2's outer loop only tests convergence when this flag is enabled. Keep
+    # its iteration guard active while stubbing generation accumulation below.
+    solver.ni_correct = True
+    solver.max_gen = 2
+    solver.truncate = 1e-8
+    solver.debrief = 0
+    solver.debug = 0
+    solver.NuLoss = zero.copy()
+    fw_hat = np.ones((nvr, nvx)) / np.sum(differentials.volume)
+    solver.Internal = SimpleNamespace(
+        Alpha_Loss=np.full(nx, nu),
+        fw_hat=fw_hat,
+    )
+    solver.Errors = SimpleNamespace()
+
+    def no_physics_iteration_results(_distribution):
+        return (
+            np.ones(nx),
+            zero.copy(),
+            zero.copy(),
+            np.zeros((nvr, nvx, nx)),
+            np.ones(nx),
+            np.ones(nx),
+            zero.copy(),
+            zero.copy(),
+            zero.copy(),
+            np.ones(nx),
+        )
+
+    solver._compute_iteration_results = no_physics_iteration_results
+
+    def no_collision_generations(
+        fH2, nH2, fH2G, NH2G, _nHP, _gamma_wall, _meq_coeffs, _collision_freqs, _fH2_iterate
+    ):
+        zero_3d = np.zeros((nvr, nvx, nx))
+        moments = SimpleNamespace(
+            H2_H2=zero_3d.copy(),
+            H2_P=zero_3d.copy(),
+            H2_H=zero_3d.copy(),
+        )
+        return fH2, nH2, fH2G, NH2G, zero_3d.copy(), zero_3d.copy(), moments, 0
+
+    solver._run_generations = no_collision_generations
+
+    def run():
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return solver._run_iteration_scheme(
+                incoming.copy(), np.ones(nx), zero.copy(), np.ones(nx),
+                np.full(nx, source_strength), gamma_wall, False, False,
+            )[0]
+
+    return solver, incoming, boundary, run
+
+
+def _exact_transport(x, velocity, boundary_value, source, nu, inflow_x):
+    distance = np.abs(x - inflow_x)
+    if nu == 0.0:
+        return boundary_value + source * distance / abs(velocity)
+    equilibrium = source / nu
+    return equilibrium + (boundary_value - equilibrium) * np.exp(
+        -nu * distance / abs(velocity)
+    )
+
+
+def _source_by_velocity(solver_name, solver, source_strength):
+    if solver_name == "H":
+        return solver.Internal.Sn[:, :, 0]
+    return solver.Internal.fw_hat * source_strength
+
+
+def _check_profile(result, source_by_velocity, boundary, x, nu, inflow_position):
+    for velocity_index, velocity in enumerate(VX):
+        expected = _exact_transport(
+            x,
+            velocity,
+            boundary[velocity_index],
+            source_by_velocity[0, velocity_index],
+            nu,
+            inflow_position if velocity > 0 else x[-1],
+        )
+        np.testing.assert_allclose(
+            result[0, velocity_index], expected,
+            rtol=2e-12,
+            atol=64 * np.finfo(float).eps * max(1.0, float(np.max(np.abs(expected)))),
+        )
+
+
+def test_collisionless_propagation_preserves_both_inflow_directions():
+    x = np.linspace(0.0, 1.0, 6)
+
+    for solver_name in ("H", "H2"):
+        solver, _, boundary, run = _build_solver(solver_name, x, 0.0, 0.0)
+        result = run()
+        _check_profile(result, _source_by_velocity(solver_name, solver, 0.0), boundary, x, 0.0, x[0])
+
+
+def test_absorption_uses_trapezoidal_attenuation_and_positivity_guard():
+    dx = 1.8
+    x = np.array([0.0, dx, 2.0 * dx])
+    nu = 1.0
+    eta = nu * dx / np.min(np.abs(VX))
+    attenuation = (1.0 - eta / 2.0) / (1.0 + eta / 2.0)
+    assert attenuation > 0.0
+
+    for solver_name in ("H", "H2"):
+        _, _, boundary, run = _build_solver(solver_name, x, nu, 0.0)
+        result = run()
+        for velocity_index, velocity in enumerate(VX):
+            steps = np.arange(x.size) if velocity > 0 else np.arange(x.size - 1, -1, -1)
+            velocity_eta = nu * dx / abs(velocity)
+            velocity_attenuation = (1.0 - velocity_eta / 2.0) / (1.0 + velocity_eta / 2.0)
+            expected = boundary[velocity_index] * velocity_attenuation**steps
+            np.testing.assert_allclose(result[0, velocity_index], expected, rtol=2e-13, atol=0.0)
+            assert np.all(result[0, velocity_index] >= 0.0)
+            if boundary[velocity_index] > 0.0:
+                assert np.all(result[0, velocity_index] > 0.0)
+
+    excessive_x = np.array([0.0, 2.1])
+    for solver_name in ("H", "H2"):
+        _, _, _, run = _build_solver(solver_name, excessive_x, nu, 0.0)
+        with pytest.raises(Exception, match="x mesh spacing is too large"):
+            run()
+
+
+def test_constant_source_and_combined_source_loss_match_analytic_transport():
+    x = np.linspace(0.0, 1.0, 9)
+    source_strength = 0.6
+
+    for solver_name in ("H", "H2"):
+        for nu in (0.0, 0.4):
+            solver, _, boundary, run = _build_solver(solver_name, x, nu, source_strength)
+            result = run()
+            source_by_velocity = _source_by_velocity(solver_name, solver, source_strength)
+            if nu == 0.0:
+                _check_profile(result, source_by_velocity, boundary, x, nu, x[0])
+                continue
+
+            dx = x[1] - x[0]
+            for velocity_index, velocity in enumerate(VX):
+                eta = nu * dx / abs(velocity)
+                attenuation = (1.0 - eta / 2.0) / (1.0 + eta / 2.0)
+                equilibrium = source_by_velocity[0, velocity_index] / nu
+                steps = np.arange(x.size) if velocity > 0 else np.arange(x.size - 1, -1, -1)
+                expected = equilibrium + (boundary[velocity_index] - equilibrium) * attenuation**steps
+                np.testing.assert_allclose(result[0, velocity_index], expected, rtol=2e-12, atol=0.0)
+
+
+def test_combined_source_loss_converges_under_spatial_refinement():
+    source_strength = 0.6
+    nu = 0.5
+
+    for solver_name in ("H", "H2"):
+        maximum_errors = []
+        for intervals in (8, 16, 32):
+            x = np.linspace(0.0, 1.0, intervals + 1)
+            solver, _, boundary, run = _build_solver(solver_name, x, nu, source_strength)
+            result = run()
+            source_by_velocity = _source_by_velocity(solver_name, solver, source_strength)
+            errors = []
+            for velocity_index, velocity in enumerate(VX):
+                expected = _exact_transport(
+                    x,
+                    velocity,
+                    boundary[velocity_index],
+                    source_by_velocity[0, velocity_index],
+                    nu,
+                    x[0] if velocity > 0 else x[-1],
+                )
+                errors.append(np.max(np.abs(result[0, velocity_index] - expected)))
+            maximum_errors.append(max(errors))
+
+        assert all(
+            maximum_errors[index + 1] < maximum_errors[index]
+            for index in range(len(maximum_errors) - 1)
+        )

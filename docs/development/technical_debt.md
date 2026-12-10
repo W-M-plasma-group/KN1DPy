@@ -1,0 +1,331 @@
+# Numerical Development Issue Register
+
+This is the permanent register for numerical verification and architecture issues. Identifiers are stable and must never be reused. Issues remain in the register after closure. Current statuses are open unless explicitly resolved below. All dates use ISO format. “Resolution commit” is `None` until a change has been merged or committed and its verification evidence recorded.
+
+Evidence classifications:
+
+- **Confirmed by testing**: directly reproduced by a recorded test run.
+- **Confirmed implementation limitation**: directly visible behavior or structural limitation in production code; not necessarily a numerical defect.
+- **Suspected defect requiring verification**: plausible numerical consequence not yet independently demonstrated.
+- **Architectural improvement**: design limitation or proposed isolation work, not a confirmed incorrect result.
+- **Environment or documentation issue**: reproducibility or written guidance mismatch.
+
+## NUM Issues
+
+### NUM-001: Velocity-grid input validation is missing
+
+- **Date identified:** 2026-12-09
+- **Priority:** High
+- **Status:** Open; A1 verification complete with deficiencies.
+- **Evidence classification:** Confirmed by testing; confirmed implementation limitation.
+- **Production source location:** [`make_dvr_dvx.py`](../../KN1DPy/make_dvr_dvx.py#L50), [`make_dvr_dvx.py`](../../KN1DPy/make_dvr_dvx.py#L62), [`make_dvr_dvx.py`](../../KN1DPy/make_dvr_dvx.py#L88).
+- **Related verification requirements:** A1 A07; A2 grid-generation validation; downstream H/H2 grid compatibility.
+- **Description and evidence:** A1 focused run on 2026-12-09 completed with 13 passed, 12 failed, and 8 warnings in 0.60 seconds. Empty radial centers raise `IndexError`; singleton radial centers and singleton axial centers do not have enough neighboring centers for the current endpoint extrapolation. Duplicate, decreasing, nonpositive, nonmonotone, and duplicate axial centers, and NaN/infinite radial or axial centers, are not consistently rejected. Duplicate/degenerate widths can lead to division-by-zero warnings; nonfinite values can propagate. Two-dimensional inputs raise `IndexError` rather than an informative dimensionality error. These are observed facts from A1, not evidence that every resulting finite value is otherwise meaningful.
+- **Invalid geometry vs unsupported inputs vs downstream restrictions:** Radial centers must describe positive, strictly ordered radial cell centers; duplicates, decreasing order, nonpositive centers, and nonfinite coordinates do not define the intended cylindrical mesh and should be rejected. Axial duplicate/nonmonotone/nonfinite centers likewise fail to define ordered, finite cells. Empty/singleton inputs cannot support the implementation’s two-center end extrapolation. A one-sided axial grid can have mathematically defined cell faces, but this component unconditionally indexes both positive and negative axial subsets and therefore does not support it. `vx=0` is mathematically valid for cell geometry and passed the geometry check; both transport solvers separately reject a zero axial center and require positive and negative velocities, an even `vx` count, and symmetry ([H](../../KN1DPy/kinetic_h.py#L1522), [H](../../KN1DPy/kinetic_h.py#L1558), [H2](../../KN1DPy/kinetic_h2.py#L1861)).
+- **Proposed resolution:** Formally adopt an input contract before changing production code. Candidate contract: 1-D finite arrays; at least two strictly increasing radial centers, all positive; at least two strictly increasing axial centers. Separately decide whether this geometry class should support one-sided `vx`; do not conflate that geometry decision with transport’s need for both signs. Reject invalid inputs with documented `ValueError` messages. Preserve zero `vx` in geometry if supported; keep solver-specific restrictions in solver validation.
+- **Closure criteria:** Adopt and document the contract; add deterministic validation before indexing/arithmetic; verify invalid inputs raise the documented exception; verify mathematically valid zero-`vx` geometry; verify unsupported one-sided geometry has documented behavior; rerun A1 and A2 requirements and record passing evidence.
+- **Resolution commit:** None.
+
+### NUM-002: Atomic outer iteration has no iteration cap
+
+- **Date identified:** 2026-12-09
+- **Priority:** Critical
+- **Status:** Open; pending solver-control verification.
+- **Evidence classification:** Confirmed implementation limitation.
+- **Production source location:** [`kinetic_h.py`](../../KN1DPy/kinetic_h.py#L390), [`kinetic_h.py`](../../KN1DPy/kinetic_h.py#L462).
+- **Related verification requirements:** D solver control and convergence; E integrated behavior.
+- **Description and evidence:** The outer seed iteration is `while True` and exits on a density-change criterion when iteration is enabled. `max_gen` bounds collision generations, not this outer loop.
+- **Potential consequences:** A case that does not meet the criterion may run indefinitely or consume unbounded computation.
+- **Proposed resolution:** Add an explicit outer-iteration limit, history, and explicit nonconvergence outcome.
+- **Closure criteria:** A controlled nonconvergent production iteration terminates at the configured cap and reports nonconvergence; a controlled convergent case terminates at the expected criterion. Any test that could enter this loop must have an external timeout until an internal cap is implemented.
+- **Resolution commit:** None.
+
+### NUM-003: Molecular outer iteration has no iteration cap
+
+- **Date identified:** 2026-12-09
+- **Priority:** Critical
+- **Status:** Open; pending solver-control verification.
+- **Evidence classification:** Confirmed implementation limitation.
+- **Production source location:** [`kinetic_h2.py`](../../KN1DPy/kinetic_h2.py#L411), [`kinetic_h2.py`](../../KN1DPy/kinetic_h2.py#L492).
+- **Related verification requirements:** D solver control and convergence; E integrated behavior.
+- **Description and evidence:** The molecular seed loop uses `while True`; its density-change termination check exists only inside `if fH2_iterate`, with no `else: break`. A synthetic no-collision run with `fH2_iterate=False` did not terminate during Package C harness development and had to be stopped. `max_gen` limits collision generations, not this outer loop. The C harness therefore enabled the convergence guard and stubbed generation accumulation to exercise the production zero-generation sweep.
+- **Potential consequences:** Nonconvergent molecular iteration has no iteration-count bound.
+- **Proposed resolution:** Add an explicit outer-iteration limit, history, and explicit nonconvergence outcome.
+- **Closure criteria:** Controlled convergent/nonconvergent cases terminate and report correctly at the criterion or cap. Tests must have an external timeout until the missing non-iteration exit/cap is fixed.
+- **Resolution commit:** None.
+
+### NUM-004: Coupled solver has no iteration cap
+
+- **Date identified:** 2026-12-09
+- **Priority:** Critical
+- **Status:** Open; pending solver-control verification.
+- **Evidence classification:** Confirmed implementation limitation.
+- **Production source location:** [`kn1d.py`](../../KN1DPy/kn1d.py#L318), [`kn1d.py`](../../KN1DPy/kn1d.py#L408).
+- **Related verification requirements:** D solver control and convergence; E integrated behavior.
+- **Description and evidence:** The coupled H/H2 loop is `while True` and exits when normalized H2 density changes satisfy `truncate`. No coupled-loop maximum is visible.
+- **Potential consequences:** A coupled case that does not reach the density threshold can run indefinitely.
+- **Proposed resolution:** Add a coupled iteration cap and explicit convergence status/history.
+- **Closure criteria:** Synthetic or controlled coupled cases demonstrate both bounded convergence and bounded nonconvergence. Tests must have an external timeout until the coupled-loop cap is implemented.
+- **Resolution commit:** None.
+
+### NUM-005: Density-only stopping may permit false convergence
+
+- **Date identified:** 2026-12-09
+- **Priority:** Critical
+- **Status:** Open; pending investigation.
+- **Evidence classification:** Suspected defect requiring verification.
+- **Production source location:** [`kinetic_h.py`](../../KN1DPy/kinetic_h.py#L462), [`kinetic_h2.py`](../../KN1DPy/kinetic_h2.py#L492), [`kn1d.py`](../../KN1DPy/kn1d.py#L404).
+- **Related verification requirements:** D solver control and convergence; C transport residuals; E integrated behavior.
+- **Description and evidence:** Inner and coupled stopping conditions use maximum normalized density change. This does not directly bound distribution-function change, other moments, or the transport residual. Package D review found no clean rate-independent production iteration interface exposing these metrics for independent comparison. No false-convergence case has been demonstrated; this remains a risk, not a confirmed defect.
+- **Potential consequences:** Solver could meet its density criterion while other numerical quantities remain materially unconverged.
+- **Proposed resolution:** Compare density stopping with distribution, flux/moment, and equation-residual criteria on controlled problems; adopt a documented criterion that matches the required outputs.
+- **Closure criteria:** After an iteration operator/residual interface exists, synthetic cases quantify the relationship between the current density metric and independent residuals; accepted tolerances are formally documented and tested.
+- **Resolution commit:** None.
+
+### NUM-006: Numerical diagnostics may divide by zero
+
+- **Date identified:** 2026-12-09
+- **Priority:** High
+- **Status:** Open; pending zero-scale investigation.
+- **Evidence classification:** Suspected defect requiring verification.
+- **Production source location:** [`kinetic_h.py`](../../KN1DPy/kinetic_h.py#L1300), [`kinetic_h2.py`](../../KN1DPy/kinetic_h2.py#L1631), [`kn1d.py`](../../KN1DPy/kn1d.py#L384).
+- **Related verification requirements:** A3 quadrature; A4 moments; C balances; D convergence.
+- **Description and evidence:** Several normalized residuals divide by a maximum magnitude, and the coupled source adjustment divides by `dEHdSI`. There is no universal zero-denominator guard at these sites. Solver diagnostics are additionally gated by both `compute_errors` and `debrief` (related to NUM-012), limiting independent convergence-residual verification. Whether physically valid or intended degenerate cases reach zero has not been systematically established.
+- **Potential consequences:** Diagnostics or solver updates may yield NaN/Inf or misleading residuals for zero-source or degenerate cases.
+- **Proposed resolution:** Enumerate denominators, define zero-scale semantics, and add explicit finite/zero handling where required.
+- **Closure criteria:** Synthetic zero and near-zero cases have finite, documented outcomes; ordinary nonzero reference cases preserve expected results.
+- **Resolution commit:** None.
+
+### NUM-007: Fixed normalized velocity cutoff has unquantified truncation error
+
+- **Date identified:** 2026-12-09
+- **Priority:** High
+- **Status:** Open; awaiting A2/A4 cutoff verification.
+- **Evidence classification:** Confirmed implementation limitation.
+- **Production source location:** [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L225).
+- **Related verification requirements:** A2 velocity grid generation; A4 distribution functions and moments; A5 normalization.
+- **Description and evidence:** The production velocity-grid builder uses a fixed normalized `vmax=3.5`. The implementation fact is confirmed; the magnitude and operating envelope of truncation error are not yet established by the systematic suite.
+- **Potential consequences:** High-temperature, drifting, or otherwise broad distributions may have unresolved tails and biased moments.
+- **Proposed resolution:** Measure cutoff sensitivity against analytical finite-domain references and representative synthetic distributions; decide whether cutoff should be configurable or profile dependent.
+- **Closure criteria:** Document a verified range of cases and error bounds using adopted criteria, or implement and verify an improved cutoff policy.
+- **Resolution commit:** None.
+
+### NUM-008: Remapping overlap factor may be inconsistent with cylindrical cell measure
+
+- **Date identified:** 2026-12-09
+- **Priority:** High
+- **Status:** Open; pending independent overlap verification.
+- **Evidence classification:** Suspected defect requiring verification.
+- **Production source location:** [`interp_fvrvxx.py`](../../KN1DPy/interp_fvrvxx.py#L169); cylindrical cell measure in [`make_dvr_dvx.py`](../../KN1DPy/make_dvr_dvx.py#L57).
+- **Related verification requirements:** B interpolation and distribution remapping; A3 quadrature.
+- **Description and evidence:** The overlap weight expression uses `2*pi*(vr_max**2-vr_min**2)*Δvx`, while the destination annular weight is `pi*(r_right**2-r_left**2)`. This is a source-level factor difference. Its effect on remapped quantities has not been isolated; later density correction may alter or mask a global scaling difference.
+- **Potential consequences:** Remapped density or moments may be mis-scaled or distorted.
+- **Proposed resolution:** Derive overlap weights independently for annular cells and test an uncorrected remap before density/moment corrections.
+- **Closure criteria:** Independent overlap-volume cases establish exact cell contributions and conservation behavior; any discrepancy is resolved and documented.
+- **Resolution commit:** None.
+
+### NUM-009: Density renormalization may conceal remapping errors
+
+- **Date identified:** 2026-12-09
+- **Priority:** High
+- **Status:** Open; pending remap isolation.
+- **Evidence classification:** Suspected defect requiring verification.
+- **Production source location:** [`interp_fvrvxx.py`](../../KN1DPy/interp_fvrvxx.py#L248), [`interp_fvrvxx.py`](../../KN1DPy/interp_fvrvxx.py#L257).
+- **Related verification requirements:** B interpolation and distribution remapping; A3 quadrature; A4 moments.
+- **Description and evidence:** After projection/correction, the code interpolates source density and rescales destination distributions. This can enforce density agreement while concealing errors in local overlap projection, shape, or other moments. No specific concealed error has been demonstrated.
+- **Potential consequences:** A density-only remap check could pass while distribution shape or flux/energy moments are wrong.
+- **Proposed resolution:** Verify projection, moment compensation, and density correction as separate stages on synthetic distributions.
+- **Closure criteria:** Independent tests report pre/post-correction density and moment errors and demonstrate which invariants each stage preserves.
+- **Resolution commit:** None.
+
+### NUM-010: Angular quadrature uses a fixed five-point rule
+
+- **Date identified:** 2026-12-09
+- **Priority:** Medium
+- **Status:** Open; pending convergence study.
+- **Evidence classification:** Confirmed implementation limitation.
+- **Production source location:** [`kinetic_h.py`](../../KN1DPy/kinetic_h.py#L114), [`kinetic_h2.py`](../../KN1DPy/kinetic_h2.py#L124).
+- **Related verification requirements:** C redistribution/transport; E integrated numerical verification.
+- **Description and evidence:** Both solvers fix `ntheta=5` and construct their angular samples and equal weights in class attributes. Accuracy versus angular resolution has not been quantified independently.
+- **Potential consequences:** Angular integration error may affect collision redistribution and conservation.
+- **Proposed resolution:** Add a controlled angular quadrature refinement study using synthetic smooth integrands and conservation invariants.
+- **Closure criteria:** Establish convergence and an accepted angular integration error, or replace the rule with a verified alternative.
+- **Resolution commit:** None.
+
+### NUM-011: Interpolation boundary policies are inconsistent
+
+- **Date identified:** 2026-12-09
+- **Priority:** Medium
+- **Status:** Open; pending policy decision.
+- **Evidence classification:** Confirmed implementation limitation.
+- **Production source location:** [`utils.py`](../../KN1DPy/utils.py#L241), [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L110), [`kn1d.py`](../../KN1DPy/kn1d.py#L251).
+- **Related verification requirements:** A6 spatial grid generation; B interpolation and remapping; E integration.
+- **Description and evidence:** `interp_1d` defaults to NaN fill; some call sites request extrapolation, while other interpolation calls use zero fill outside the source domain. These are different policies by implementation, not evidence that one is universally incorrect.
+- **Potential consequences:** Boundary behavior may vary across fields or call paths and affect conservation or endpoint values.
+- **Proposed resolution:** Inventory field-specific boundary semantics and make policies explicit at call sites or through named options.
+- **Closure criteria:** Synthetic in-domain and out-of-domain cases verify documented behavior for every policy used in transport/remapping paths.
+- **Resolution commit:** None.
+
+### NUM-012: Error diagnostics depend on verbosity
+
+- **Date identified:** 2026-12-09
+- **Priority:** Medium
+- **Status:** Open; pending diagnostics API design.
+- **Evidence classification:** Confirmed implementation limitation.
+- **Production source location:** [`kinetic_h.py`](../../KN1DPy/kinetic_h.py#L186), [`kinetic_h2.py`](../../KN1DPy/kinetic_h2.py#L198).
+- **Related verification requirements:** C transport residuals and balances; E integrated verification.
+- **Description and evidence:** Both classes assign `self.compute_errors = (compute_errors and debrief)`, coupling diagnostic computation to the debrief/verbosity flag.
+- **Potential consequences:** Callers may request diagnostics but receive none unless they also enable verbose output; machine-readable numerical verification is harder.
+- **Proposed resolution:** Separate diagnostic computation and result exposure from logging/verbosity.
+- **Closure criteria:** Diagnostics can be requested without printing; values are returned in a stable result object and tested on synthetic balances.
+- **Resolution commit:** None.
+
+### NUM-013: H2 solver default distribution construction is suspect
+
+- **Date identified:** 2026-12-09
+- **Priority:** High
+- **Status:** Open; pending direct API verification.
+- **Evidence classification:** Confirmed implementation limitation.
+- **Production source location:** [`kinetic_h2.py`](../../KN1DPy/kinetic_h2.py#L344).
+- **Related verification requirements:** C kinetic transport; E integrated verification.
+- **Description and evidence:** When `fH` is omitted, `run_procedure` assigns `np.arange((nvr, nvx, nx))`, passing a tuple as the `arange` limit rather than constructing a zero array with the expected 3-D shape. This source expression is present; its public-path behavior has not been included in the new systematic verification.
+- **Potential consequences:** The default argument path may raise before solving or provide a value with an unintended shape.
+- **Proposed resolution:** Confirm the call behavior and replace the default with an explicitly shaped zero distribution if that is the intended contract.
+- **Closure criteria:** A direct call omitting `fH` reaches the solver with shape `(nvr,nvx,nx)` and produces the documented zero-seed behavior.
+- **Resolution commit:** None.
+
+### NUM-014: Remapping compensation retry loop is unbounded
+
+- **Date identified:** 2026-12-09
+- **Priority:** High
+- **Status:** Open; pending infeasible-target investigation.
+- **Evidence classification:** Confirmed implementation limitation.
+- **Production source location:** [`interp_fvrvxx.py`](../../KN1DPy/interp_fvrvxx.py#L221), [`create_shifted_maxwellian.py`](../../KN1DPy/create_shifted_maxwellian.py#L7).
+- **Related verification requirements:** B remapping; D solver control.
+- **Description and evidence:** The remapper repeatedly calls `compensate_distribution` in `while True` until its returned scalar `s >= 1`. There is no visible retry cap or infeasible-target outcome. Nontermination has not been demonstrated.
+- **Potential consequences:** Infeasible or numerically unreachable moment targets could stall a remap indefinitely.
+- **Proposed resolution:** Establish attainable-target conditions; add a bounded iteration strategy and explicit failure result if needed.
+- **Closure criteria:** Feasible and infeasible synthetic targets terminate deterministically, preserve documented constraints, and report nonconvergence explicitly.
+- **Resolution commit:** None.
+
+### NUM-015: Energy bins alter temperature normalization
+
+- **Date identified:** 2026-12-09
+- **Priority:** High
+- **Status:** Open; intended normalization semantics pending confirmation.
+- **Evidence classification:** Confirmed by testing; confirmed implementation limitation. Whether it is a scientific defect depends on the formally adopted normalization contract.
+- **Production source location:** [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L217), [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L224).
+- **Related verification requirements:** A2-04 energy-bin insertion; A2-05 temperature normalization; A5 normalization and dimensional consistency.
+- **Description and evidence:** `create_vr_vx_mesh` concatenates positive `E0` entries to the local `Ti` array before computing `Tnorm=np.nanmean(Ti)`. Its docstring describes `Tnorm` as the average of the ion-temperature profile. The focused A2 test with `Ti=[1,4]` and `E0=[1.5,2.5]` expected the profile mean `2.5` but production returned `2.25`. The behavior is confirmed; whether energy bins are intended to contribute to the mean has not been established.
+- **Potential consequences:** Adding velocity-resolution targets can change the normalization scale, normalized grid coordinates, and physical interpretation of all generated velocities, rather than only adding target bins.
+- **Proposed resolution:** Formally decide whether `Tnorm` is the mean of the original ion-temperature profile or a mean over a transformed data set. If the documented profile mean is intended, compute it before adding `E0`; retain `E0` only for grid spacing/insertion as specified. If another weighting is intended, document and independently derive it.
+- **Closure criteria:** Adopt and document the normalization definition; test with and without energy bins using profiles and bins chosen so the mean would otherwise change; confirm that bin insertion still satisfies `Tnorm * v0**2 = E0`; record the focused verification result.
+- **Resolution commit:** None.
+
+### NUM-016: Remapping correction returns nonfinite distributions
+
+- **Date identified:** 2026-12-09
+- **Priority:** High
+- **Status:** Open; correction-path investigation pending.
+- **Evidence classification:** Confirmed by testing.
+- **Production source location:** [`interp_fvrvxx.py`](../../KN1DPy/interp_fvrvxx.py#L221), [`create_shifted_maxwellian.py`](../../KN1DPy/create_shifted_maxwellian.py#L152), [`create_shifted_maxwellian.py`](../../KN1DPy/create_shifted_maxwellian.py#L154).
+- **Related verification requirements:** B identity remapping and normalization remapping; A3-A5 physical moment preservation. NUM-008 and NUM-009 are related hypotheses, not confirmed by this result.
+- **Description and evidence:** The A6/B focused run on 2026-12-09 (2 passed, 2 failed, 4 warnings in 0.32 seconds) observed NaNs from `interp_fvrvxx` for an identical-mesh Maxwellian at the first spatial sample and for a same-physical-domain remap between different `Tnorm` values. Runtime warnings identify divide-by-zero in the positivity scale calculation and invalid multiplication in the corrected distribution. This confirms nonfinite output for these selected valid inputs; it does not establish that the overlap factor or density rescaling caused the result.
+- **Potential consequences:** Invalid distribution values can contaminate subsequent moments and solver calculations even for identity or physically equivalent remaps.
+- **Proposed resolution:** Investigate correction-scale and zero-denominator cases using the preserved identity and normalization references; separate overlap projection, moment compensation, and density rescaling. Do not infer a root cause from the warning alone.
+- **Closure criteria:** Identity remapping returns finite values and preserves distribution/moments to roundoff; equivalent-normalization remapping returns finite values and matches the physical reference within a method-derived discretization bound; correction introduces no nonfinite values.
+- **Resolution commit:** None.
+
+## ARCH Issues
+
+### ARCH-001: Particle mass is restricted to hydrogen/deuterium
+
+- **Date identified:** 2026-12-09
+- **Priority:** High
+- **Status:** Open; species-extension design pending.
+- **Evidence classification:** Confirmed implementation limitation.
+- **Production source location:** [`constants.py`](../../KN1DPy/common/constants.py#L3), [`kinetic_h.py`](../../KN1DPy/kinetic_h.py#L1554), [`kinetic_h2.py`](../../KN1DPy/kinetic_h2.py#L1897).
+- **Related verification requirements:** A5 normalization; future helium/argon work.
+- **Description and evidence:** Mass formulas use `H_MASS` and multiplier `mu`; solvers restrict `mu` to 1 or 2. This encodes hydrogen/deuterium assumptions.
+- **Potential consequences:** New atomic species cannot be represented by an explicit species mass and corresponding model through the current contract.
+- **Proposed resolution:** Define species metadata with mass and relevant model parameters, then separate neutral mass from molecule/ion assumptions.
+- **Closure criteria:** Dimensionless and dimensional scaling is verified for more than the existing hydrogenic mass options without altering current results outside adopted tolerances.
+- **Resolution commit:** None.
+
+### ARCH-002: Numerical transport is coupled to atomic physics
+
+- **Date identified:** 2026-12-09
+- **Priority:** High
+- **Status:** Open; numerical-core boundary pending design.
+- **Evidence classification:** Architectural improvement.
+- **Production source location:** [`kinetic_h.py`](../../KN1DPy/kinetic_h.py#L18), [`kinetic_h2.py`](../../KN1DPy/kinetic_h2.py#L27), [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L4).
+- **Related verification requirements:** A6, C, D, E.
+- **Description and evidence:** Solver and mesh modules import or construct rate models alongside transport, collision, and grid logic. There is no general public source/loss/redistribution interface for rate-independent transport verification.
+- **Potential consequences:** Analytical transport cases require constructing internals or invoke physical rate setup, making component isolation and future species extension harder.
+- **Proposed resolution:** Extract rate-independent numerical kernels and inject physical coefficients through explicit arrays/interfaces.
+- **Closure criteria:** Synthetic transport and redistribution inputs run through stable numerical interfaces without loading atomic or molecular reaction coefficients; existing scientific workflows remain separately testable.
+- **Resolution commit:** None.
+
+### ARCH-003: Moment calculations are embedded in species-specific solvers
+
+- **Date identified:** 2026-12-09
+- **Priority:** Medium
+- **Status:** Open; numerical utility design pending.
+- **Evidence classification:** Architectural improvement.
+- **Production source location:** [`kinetic_h.py`](../../KN1DPy/kinetic_h.py#L554), [`kinetic_h2.py`](../../KN1DPy/kinetic_h2.py#L588).
+- **Related verification requirements:** A3 quadrature; A4 moments; A5 units.
+- **Description and evidence:** Density, flux, temperature, pressure, and energy integrals are implemented within the H and H2 solver classes with species-specific scaling. The combined A3-A5 activity verified `KineticH2._compute_iteration_results` using a minimal manually constructed solver object and synthetic zeroed rate state; atomic H result compilation and full solver constructor normalization remain unverified.
+- **Potential consequences:** Duplicated formulas can drift and are harder to validate independently.
+- **Proposed resolution:** Factor out common weighted-moment kernels while keeping species-specific dimensional prefactors explicit.
+- **Closure criteria:** Shared kernels accept synthetic arrays/weights and both atomic and molecular result paths reproduce independently verified moments under explicit mass scaling; full constructor normalization behavior is covered or separately documented as blocked.
+- **Resolution commit:** None.
+
+### ARCH-004: Spatial grid generation depends on physical reaction rates
+
+- **Date identified:** 2026-12-09
+- **Priority:** Medium
+- **Status:** Open; grid/rate separation pending.
+- **Evidence classification:** Architectural improvement.
+- **Production source location:** [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L44), [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L77), [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L134).
+- **Related verification requirements:** A6 spatial grid generation; future species extension.
+- **Description and evidence:** `KineticMesh.__init__` selects species-specific rate functions to estimate extent and adaptive spacing. A synthetic rate profile is not a direct constructor input.
+- **Potential consequences:** Spatial-grid algorithm cannot be verified independently of reaction physics and is harder to generalize to helium/argon.
+- **Proposed resolution:** Extract a pure grid builder accepting a prescribed rate/attenuation profile and explicit spacing policy.
+- **Closure criteria:** Manufactured rate profiles reproduce analytically predicted grid behavior; production wrappers supply physical rates without changing numerical policy.
+- **Resolution commit:** None.
+
+## ENV Issue
+
+### ENV-001: Active regression environment lacks the `snaptolshot` fixture
+
+- **Date identified:** 2026-12-09
+- **Priority:** High
+- **Status:** Open; active environment reproducibility pending.
+- **Evidence classification:** Environment or documentation issue.
+- **Production source location:** [`pyproject.toml`](../../pyproject.toml#L42); fixture use in [`test_regression.py`](../../tests/test_regression.py#L26).
+- **Related verification requirements:** Regression suite execution; E integrated verification.
+- **Description and evidence:** The selected repository `.venv` package inventory lacked `snaptol`, and the focused regression run reported fixture `snaptolshot` not found. Pixi test metadata declares `snaptol >=0.0.5`. This establishes a blocker in the active environment, not that every configured environment is broken.
+- **Potential consequences:** Regression snapshots cannot run in the selected environment; suite results are incomplete.
+- **Proposed resolution:** Reconcile the selected environment with the declared Pixi tests environment and verify the plugin/fixture is available without changing project dependencies absent approval.
+- **Closure criteria:** Record environment identity and run the regression tests with the fixture registered; capture the full suite result.
+- **Resolution commit:** None.
+
+## DOC Issue
+
+### DOC-001: `kn1d_lite` subprocess documentation references a missing wrapper
+
+- **Date identified:** 2026-12-09
+- **Priority:** Low
+- **Status:** Open; documentation/API decision pending.
+- **Evidence classification:** Environment or documentation issue.
+- **Production source location:** [`kn1d_lite.md`](../kn1d_lite.md#L42), [`kn1d_lite.md`](../kn1d_lite.md#L68).
+- **Related verification requirements:** None; user documentation consistency.
+- **Description and evidence:** Documentation describes `run_kn1d_lite.py` and gives a path to it; no such wrapper was found in the repository file inventory. The `kn1d_lite` Python function exists separately.
+- **Potential consequences:** Users following the subprocess instructions may not find the referenced script.
+- **Proposed resolution:** Confirm whether a wrapper is intended; then update documentation to match the supported interface or add the wrapper in a separately authorized task.
+- **Closure criteria:** Documented subprocess path points to an existing supported script, or the obsolete instructions are removed/rewritten.
+- **Resolution commit:** None.
+
+## Package E Evidence Note
+
+On 2026-12-09, [`test_particle_balance.py`](../../tests/numerics/test_particle_balance.py) passed a bounded synthetic H/H₂ zero-generation particle-balance check. The independent balance calculation does not exercise the production normalized diagnostic denominators in NUM-006, collision-generation conservation, or the coupled physical solver. No new debt identifier was warranted; NUM-006, ARCH-002, and Package C's blocked requirements remain open.
