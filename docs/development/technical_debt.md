@@ -236,6 +236,34 @@ Evidence classifications:
 - **Closure criteria:** Identity remapping returns finite values and preserves distribution/moments to roundoff; equivalent-normalization remapping returns finite values and matches the physical reference within a method-derived discretization bound; correction introduces no nonfinite values.
 - **Resolution commit:** None.
 
+### NUM-017: ADAS mesh estimate falls back to Janev
+
+- **Date identified:** 2026-12-10
+- **Priority:** Medium
+- **Status:** Open; database-consistency correction pending.
+- **Evidence classification:** Confirmed implementation limitation.
+- **Production source location:** [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L77), [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L132), [`kinetic_h.py`](../../KN1DPy/kinetic_h.py#L957).
+- **Related verification requirements:** A03.2 ionization configuration verification and A03 database integration.
+- **Description and evidence:** The initial atomic mesh estimate uses Janev `sigmav_ion_h0` unconditionally. The refined mesh estimator uses Janev for every mode except COLLRAD and Johnson-Hinnov, so `"adas"` does not use ADAS SCD even though `KineticH._init_sigv` selects `scd_adas`.
+- **Potential consequences:** Mesh extent and optical-depth scaling can differ from the coefficient used by the kinetic operator.
+- **Proposed resolution:** Route mesh-estimate ionization through the selected coefficient interface without changing the operator. Preserve existing defaults until database dispatch is intentionally changed.
+- **Closure criteria:** A coefficient-switch test demonstrates identical selected ionization coefficients in the mesh and solver paths and records any deliberate mesh-only approximation.
+- **Resolution commit:** None.
+
+### NUM-018: Full-CX matrix is initialized when CX is disabled or in simple mode
+
+- **Date identified:** 2026-12-10
+- **Priority:** Low
+- **Status:** Open; optimization/lazy-initialization pending.
+- **Evidence classification:** Confirmed implementation limitation.
+- **Production source location:** [`kinetic_h.py`](../../KN1DPy/kinetic_h.py#L892), [`kinetic_h.py`](../../KN1DPy/kinetic_h.py#L1028).
+- **Related verification requirements:** A03.2 CX baseline verification and future HYDHEL integration.
+- **Description and evidence:** `_init_static_internals` calls `_init_sig_cx` unconditionally. The full `SIG_CX` matrix is therefore constructed if `H_P_CX=False` and even when `SIMPLE_CX=True`.
+- **Potential consequences:** Unnecessary work and an unnecessary cross-section evaluation in configurations that do not use the full matrix.
+- **Proposed resolution:** Make full-matrix initialization conditional on full-CX activation, if future profiling or HYDHEL loading behavior establishes that it is needed.
+- **Closure criteria:** Disabled/full-CX mode tests confirm that cross-section evaluation occurs only in the full-CX path; simple-CX behavior remains unchanged.
+- **Resolution commit:** None.
+
 ## ARCH Issues
 
 ### ARCH-001: Particle mass is restricted to hydrogen/deuterium
@@ -300,15 +328,15 @@ Evidence classifications:
 
 - **Date identified:** 2026-12-09
 - **Priority:** High
-- **Status:** Open; active environment reproducibility pending.
+- **Status:** Resolved in the active `.venv`; 2026-12-10.
 - **Evidence classification:** Environment or documentation issue.
 - **Production source location:** [`pyproject.toml`](../../pyproject.toml#L42); fixture use in [`test_regression.py`](../../tests/test_regression.py#L26).
 - **Related verification requirements:** Regression suite execution; E integrated verification.
 - **Description and evidence:** The selected repository `.venv` package inventory lacked `snaptol`, and the focused regression run reported fixture `snaptolshot` not found. Pixi test metadata declares `snaptol >=0.0.5`. This establishes a blocker in the active environment, not that every configured environment is broken.
 - **Potential consequences:** Regression snapshots cannot run in the selected environment; suite results are incomplete.
-- **Proposed resolution:** Reconcile the selected environment with the declared Pixi tests environment and verify the plugin/fixture is available without changing project dependencies absent approval.
-- **Closure criteria:** Record environment identity and run the regression tests with the fixture registered; capture the full suite result.
-- **Resolution commit:** None.
+- **Resolution:** Installed the already declared `snaptol==0.0.5` in the repository `.venv`. The `snaptolshot` fixture is now registered and the snapshot suite executes.
+- **Verification evidence:** 2026-12-10 complete suite result: 169 passed, 15 known numerical failures, 0 fixture/environment errors.
+- **Resolution commit:** None; no commit created in this checkpoint.
 
 ## DOC Issue
 

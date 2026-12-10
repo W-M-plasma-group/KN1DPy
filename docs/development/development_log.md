@@ -146,3 +146,54 @@ This log records significant development decisions and checkpoints. New entries 
 - **Test status:** Only `tests/numerics/test_particle_balance.py` was run: 1 passed in 0.06 seconds with the external timeout configured to 30 seconds.
 - **Outstanding blockers:** Package D remains blocked by NUM-002 through NUM-006 and ARCH-002. Package E is partially verified only for synthetic global particle balance. NUM-016 remains open; other prior deficiencies are unchanged.
 - **Next action:** Consolidate the numerical verification suite and determine priorities for blocked solver-control and remapping work. Do not start atomic physics in this checkpoint.
+
+## 2026-12-10: A03.1 and A03.2 Atomic Verification Checkpoint
+
+### Work completed
+
+- Completed A03.1 repository, configuration, collision-call-site, and numerical-deficiency audits.
+- Added four atomic test modules:
+  - `tests/test_atomic_reaction_coefficients.py`: legacy Janev, COLLRAD, Johnson-Hinnov, and ADAS coefficient behavior.
+  - `tests/test_atomic_configuration.py`: ion/recombination/CX configuration dispatch and effective defaults.
+  - `tests/test_atomic_ionization_recombination_operators.py`: isolated production ionization and recombination operator verification.
+  - `tests/test_atomic_cx_baseline.py`: simple/full CX conservation, unit, density, isotope, and representative baseline behavior.
+- The four modules contain 55 passing targeted tests.
+- Restored ENV-001 by installing the already declared `snaptol==0.0.5` dependency in `.venv`; `snaptolshot` is now registered.
+
+### Verified baseline
+
+- Complete suite: **169 passed, 15 failed, 0 errors**.
+- The 15 failures match the previously recorded numerical baseline:
+  - NUM-016: two remapping failures.
+  - NUM-001: eleven proposed grid-validation failures and two dimensionality failures.
+  - NUM-015: energy-bin temperature-normalization failure.
+- The remaining full-suite numerical failures are not new A03 regressions.
+
+### CX clarification
+
+- Simple-CX normalized sink/source integral for the synthetic `ni=2e18`, `nH=1e18`, `Kcx=5e-14`, `vth=100` case is `1e21` before physical conversion.
+- Multiplying by `vth=100` gives the physical volumetric rate `1e23 m^-3 s^-1`.
+- Full-CX baseline values remain separate normalized/physical operator quantities and do not imply equivalence with the simple mode.
+- `RxHCX` uses `Rx_coef = mu*m_H*vth` and is physical momentum transfer per volume per length, with units \(\mathrm{N\,m^{-2}}\).
+- `EHCX` uses `E_coef = 0.5*mu*m_H*vth**2` and is physical volumetric energy transfer, with units \(\mathrm{W\,m^{-3}}\).
+- The synthetic baselines use prescribed coefficients. They are not values obtained from the actual Janev reaction functions.
+
+### Scientific limitations
+
+- JH and ADAS tests characterize bundled data; published independent reference values were not available for every coefficient.
+- The Maxwellian-CX 9x9 fit is characterized against bundled behavior, not independently validated against its original Janev reference.
+- The implementation H/D conventions are verified, but the original collision-data convention for projectile versus center-of-mass energy remains subject to source-reference verification.
+
+### Recorded implementation concerns
+
+- `KineticMesh` uses Janev for its initial atomic estimate and also falls back to Janev for `"adas"` in the refined estimate, while the kinetic solver uses ADAS SCD/ACD. This is tracked as NUM-017.
+- `_init_sig_cx` is called unconditionally during atomic solver initialization, including when CX is disabled or simple CX is selected. This is tracked as NUM-018.
+
+### Next implementation scope
+
+- Preserve existing operators and default configurations.
+- Introduce AMJUEL ionization, then AMJUEL recombination, then HYDHEL CX.
+- Retain both CX modes.
+- Do not perform a scientific comparison of simple and full CX.
+- Address numerical deficiencies separately only where justified.
+- Defer helium, general species dependence and Z to A04.

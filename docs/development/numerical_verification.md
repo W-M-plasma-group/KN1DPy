@@ -159,3 +159,38 @@ A failing proposed-contract assertion records a gap; it does not by itself estab
 7. Do not delete resolved issues; retain their resolution history.
 8. Do not invent source references, test results, or numerical acceptance criteria.
 9. Keep confirmed defects distinct from suspected defects and proposed improvements.
+
+## A03.2: Atomic Reaction and Operator Baseline
+
+### Scope
+
+Establish isolated coefficient, configuration, ionization/recombination operator, and CX baseline coverage before database implementation.
+
+### Test locations
+
+- [`tests/test_atomic_reaction_coefficients.py`](../../tests/test_atomic_reaction_coefficients.py): legacy coefficient formula and bundled-data characterization.
+- [`tests/test_atomic_configuration.py`](../../tests/test_atomic_configuration.py): model dispatch, recombination enablement, CX enablement, and defaults.
+- [`tests/test_atomic_ionization_recombination_operators.py`](../../tests/test_atomic_ionization_recombination_operators.py): production ionization/recombination normalization and particle balance.
+- [`tests/test_atomic_cx_baseline.py`](../../tests/test_atomic_cx_baseline.py): simple/full CX conservation and representative held-fixed baseline quantities.
+
+### Results
+
+- 55 targeted atomic tests pass.
+- Complete suite: **169 passed, 15 failed, 0 errors**.
+- ENV-001 is resolved in the active `.venv` by `snaptol==0.0.5`; `snaptolshot` is registered.
+- The 15 failures are the established NUM-001, NUM-015 and NUM-016 numerical baseline.
+
+### CX units and regression clarification
+
+- Simple-CX normalized sink/source is \(ni*nH*Kcx/vth\). For `ni=2e18`, `nH=1e18`, `Kcx=5e-14`, and `vth=100`, this is \(1e21\).
+- The physical volumetric rate is \(ni*nH*Kcx=vth*(normalized-rate)\), or \(1e23\,m^{-3}s^{-1}\).
+- Full-CX results retain the velocity-grid normalization and are multiplied by `vth` by `_compile_results` where physical source/sink quantities are required.
+- `RxHCX` uses `Rx_coef = mu*m_H*vth` and has units \(\mathrm{N\,m^{-2}}\) (momentum transfer per area).
+- `EHCX` uses `E_coef = 0.5*mu*m_H*vth**2` and has units \(\mathrm{W\,m^{-3}}\) (volumetric energy transfer).
+- Synthetic quantities are not values from the actual Janev coefficient functions.
+
+### Database implications
+
+- Preserve existing operator functions and both CX modes.
+- Verify HYDHEL data against the existing arguments and units rather than changing the operators.
+- Keep H/D convention verification separate from original collision-reference validation.

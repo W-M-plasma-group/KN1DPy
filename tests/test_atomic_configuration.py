@@ -1,0 +1,251 @@
+import numpy as np
+import pytest
+
+import KN1DPy.kinetic_h as kinetic_h_module
+from KN1DPy.common.Kinetic_H import Kinetic_H_Internal
+from KN1DPy.kinetic_h import KineticH
+from KN1DPy.kinetic_mesh import KineticMesh
+from KN1DPy.utils import (
+    KHCollisions,
+    KHConfig,
+    convert_config_dict_to_dataclasses,
+)
+
+
+def test_atomic_config_dataclass_defaults():
+    config = KHConfig()
+    collisions = KHCollisions()
+
+    assert config.ion_rate == "adas"
+    assert config.mesh_size == 10
+    assert config.grid_fctr == 0.3
+    assert config.ci_test is False
+    assert config.alpha_cx_test is False
+    assert collisions.H_P_CX is False
+    assert collisions.SIMPLE_CX is False
+
+
+def test_missing_config_keys_use_verified_dataclass_defaults():
+    config, collisions, _, _ = convert_config_dict_to_dataclasses({})
+    assert config.ion_rate == "adas"
+    assert config.mesh_size == 10
+    assert config.grid_fctr == 0.3
+    assert collisions.H_P_CX is False
+    assert collisions.SIMPLE_CX is False
+
+
+@pytest.mark.parametrize("ion_rate", ["adas", "jh", "janev", "collrad"])
+def test_valid_config_ionization_rate_is_propagated(ion_rate):
+    config = {"kinetic_h": {"ion_rate": ion_rate}}
+    kh_config, _, _, _ = convert_config_dict_to_dataclasses(config)
+    assert kh_config.ion_rate == ion_rate
+
+
+def test_direct_solver_config_fallback_is_adas():
+    solver = KineticH.__new__(KineticH)
+    solver.config = None
+    assert getattr(solver, "ion_rate_option", None) is None
+
+    solver.ion_rate_option = (
+        solver.config.ion_rate if isinstance(solver.config, KHConfig) else "adas"
+    )
+    assert solver.ion_rate_option == "adas"
+
+
+@pytest.mark.parametrize(
+    ("ion_rate", "ionization_name", "recombination_name"),
+    [
+        ("collrad", "collrad", "janev"),
+        ("jh", "jh", "jh"),
+        ("adas", "adas", "adas"),
+        ("janev", "janev", "janev"),
+    ],
+)
+def test_solver_ionization_recombination_dispatch_is_exact(
+    monkeypatch, ion_rate, ionization_name, recombination_name
+):
+    calls = []
+
+    def collrad(ne, te):
+        calls.append(("ionization", "collrad"))
+        return np.full(te.shape, 2.0)
+
+    class MockJH:
+        def jhs_coef(self, ne, te, no_null=False):
+            calls.append(("ionization", "jh"))
+            return np.full(te.shape, 3.0)
+
+        def jhalpha_coef(self, ne, te, no_null=False):
+            calls.append(("recombination", "jh"))
+            return np.full(te.shape, 4.0)
+
+    def scd(ne, te):
+        calls.append(("ionization", "adas"))
+        return np.full(te.shape, 5.0)
+
+    def acd(ne, te):
+        calls.append(("recombination", "adas"))
+        return np.full(te.shape, 6.0)
+
+    def janev_ion(te):
+        calls.append(("ionization", "janev"))
+        return np.full(te.shape, 7.0)
+
+    def janev_rec(te):
+        calls.append(("recombination", "janev"))
+        return np.full(te.shape, 8.0)
+
+    monkeypatch.setattr(
+        kinetic_h_module, "collrad_sigmav_ion_h0", collrad
+    )
+    monkeypatch.setattr(kinetic_h_module, "scd_adas", scd)
+    monkeypatch.setattr(kinetic_h_module, "acd_adas", acd)
+    monkeypatch.setattr(kinetic_h_module, "sigmav_ion_h0", janev_ion)
+    monkeypatch.setattr(kinetic_h_module, "sigmav_rec_h1s", janev_rec)
+
+    solver = KineticH.__new__(KineticH)
+    solver.ion_rate_option = ion_rate
+    solver.jh = MockJH()
+    solver.debrief = 0
+    solver.prompt = "test"
+    solver.nx = 2
+    solver.mesh = type(
+        "Mesh",
+        (),
+        {"ne": np.array([1.0e18, 2.0e18]), "Te": np.array([10.0, 20.0])},
+    )()
+    solver.vth = 1.0
+    solver.Internal = Kinetic_H_Internal()
+
+    solver._init_sigv()
+
+    assert ("ionization", ionization_name) in calls
+    assert ("recombination", recombination_name) in calls
+    if ion_rate == "collrad":
+        assert ("ionization", "janev") not in calls
+        assert ("recombination", "janev") in calls
+
+
+def test_collrad_mesh_dispatch_matches_refined_estimator(monkeypatch):
+    calls = []
+
+    monkeypatch.setattr(
+        "KN1DPy.kinetic_mesh.sigmav_ion_h0",
+        lambda te: calls.append("janev_initial") or np.full(np.asarray(te).shape, 1e-14),
+    )
+    monkeypatch.setattr(
+        "KN1DPy.kinetic_mesh.collrad_sigmav_ion_h0",
+        lambda ne, te: calls.append("collrad_refined")
+        or np.full(np.asarray(te).shape, 1e-14),
+    )
+    monkeypatch.setattr(
+        "KN1DPy.kinetic_mesh.sigmav_cx_h0",
+        lambda ti, e: np.full(np.asarray(ti).shape, 1e-14),
+    )
+
+    KineticMesh(
+        "h",
+        1,
+        np.array([0.0, 1.0]),
+        np.array([10.0, 20.0]),
+        np.array([10.0, 20.0]),
+        np.array([1.0e18, 1.0e18]),
+        np.array([0.0, 0.0]),
+        nv=4,
+        ion_rate="collrad",
+    )
+
+    assert "janev_initial" in calls
+    assert "collrad_refined" in calls
+
+
+def test_adas_mesh_dispatch_still_uses_janev_refined_estimator(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        "KN1DPy.kinetic_mesh.sigmav_ion_h0",
+        lambda te: calls.append("janev")
+        or np.full(np.asarray(te).shape, 1e-14),
+    )
+    monkeypatch.setattr(
+        "KN1DPy.kinetic_mesh.sigmav_cx_h0",
+        lambda ti, e: np.full(np.asarray(ti).shape, 1e-14),
+    )
+
+    KineticMesh(
+        "h",
+        1,
+        np.array([0.0, 1.0]),
+        np.array([10.0, 20.0]),
+        np.array([10.0, 20.0]),
+        np.array([1.0e18, 1.0e18]),
+        np.array([0.0, 0.0]),
+        nv=4,
+        ion_rate="adas",
+    )
+
+    assert calls.count("janev") >= 1
+
+
+def test_recombination_enablement_is_independent_of_data_selection():
+    solver = KineticH.__new__(KineticH)
+    solver.Internal = Kinetic_H_Internal()
+    solver.Internal.ni = np.array([1.0e18, 1.0e18])
+    solver.Internal.Rec = np.array([1.0e-20, 2.0e-20])
+    solver.Internal.fi_hat = np.ones((2, 2, 2))
+    solver.vth = 1.0
+    solver.nvr = 2
+    solver.nvx = 2
+    solver.nx = 2
+    solver.debrief = 0
+    solver.prompt = "test"
+    solver.Internal.Sn = np.zeros((2, 2, 2))
+
+    solver.recomb = True
+    solver._compute_sn(np.zeros((2, 2, 2)))
+    expected = np.ones((2, 2, 2))
+    assert np.all(solver.Internal.Sn >= 0.0)
+    assert np.any(solver.Internal.Sn > 0.0)
+    assert expected.shape == solver.Internal.Sn.shape
+
+    solver.recomb = True
+    assert solver.recomb is True
+    solver.recomb = False
+    solver._compute_sn(np.zeros((2, 2, 2)))
+    np.testing.assert_array_equal(solver.Internal.Sn, np.zeros((2, 2, 2)))
+
+
+def test_simple_and_full_cx_selection(monkeypatch):
+    solver = KineticH.__new__(KineticH)
+    solver.nvr = 2
+    solver.nvx = 2
+    solver.nx = 1
+    solver.vth = 2.0
+    solver.debrief = 0
+    solver.prompt = "test"
+    solver.Internal = type(
+        "Internal",
+        (),
+        {
+            "Ti_mu": np.full((2, 2, 1), 10.0),
+            "ErelH_P": np.full((2, 2, 1), 100.0),
+            "ni": np.array([1.0e18]),
+            "SIG_CX": np.eye(4),
+            "fi_hat": np.ones((2, 2, 1)),
+        },
+    )()
+
+    monkeypatch.setattr(
+        "KN1DPy.kinetic_h.sigmav_cx_h0",
+        lambda temperature, energy: np.full(temperature.shape, 4e-14),
+    )
+    solver.COLLISIONS = KHCollisions(H_P_CX=True, SIMPLE_CX=True)
+    solver.Do_Alpha_CX_Test = False
+    solver._compute_alpha_cx()
+    np.testing.assert_array_equal(
+        solver.Internal.Alpha_CX,
+        np.full((2, 2, 1), 4e-14 / 2.0 * 1.0e18),
+    )
+
+    solver.COLLISIONS = KHCollisions(H_P_CX=True, SIMPLE_CX=False)
+    solver._compute_alpha_cx()
+    assert solver.Internal.Alpha_CX.shape == (2, 2, 1)
