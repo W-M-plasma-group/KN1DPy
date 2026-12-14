@@ -251,7 +251,7 @@ Evidence classifications:
 - **Proposed resolution:** Correct the ADAS mesh estimates to use ADAS SCD without changing the operator or unrelated legacy model behavior.
 - **Closure criteria:** A coefficient-switch test demonstrates ADAS SCD selection in both mesh estimates and alignment with the solver path, with any deliberate mesh-only approximation documented.
 - **Sequencing constraint:** Satisfied; representative integrated ionization verification was completed before this correction.
-- **Resolution commit:** Pending checkpoint commit.
+- **Resolution commit:** `502bd93d02e46e2458d66c289430407e6e83d304`.
 
 ### NUM-018: Full-CX matrix is initialized when CX is disabled or in simple mode
 
