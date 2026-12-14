@@ -15,6 +15,7 @@ from .create_shifted_maxwellian import create_shifted_maxwellian
 from .kinetic_mesh import KineticMesh
 from .make_dvr_dvx import VSpace_Differentials
 from .rates.adas.adas_ionisation import acd_adas, scd_adas
+from .rates.amjuel.sigmav_ion_h0 import sigmav_ion_h0_amjuel
 from .rates.collrad.collrad_sigmav_ion_h0 import collrad_sigmav_ion_h0
 from .rates.janev.sigma_cx_h0 import sigma_cx_h0
 from .rates.janev.sigma_el_h_h import sigma_el_h_h
@@ -960,6 +961,8 @@ class KineticH:
             self.Internal.sigv[:,1] = self.jh.jhs_coef(self.mesh.ne, self.mesh.Te, no_null=True) # Johnson-Hinnov, limited Te range
         elif self.ion_rate_option == "adas":
             self.Internal.sigv[:,1] = scd_adas(self.mesh.ne, self.mesh.Te) # ADAS SCD, density-dependent
+        elif self.ion_rate_option == "amjuel":
+            self.Internal.sigv[:,1] = sigmav_ion_h0_amjuel(self.mesh.ne, self.mesh.Te)
         else:
             self.Internal.sigv[:,1] = sigmav_ion_h0(self.mesh.Te) # from Janev et al., up to 20keV
 
@@ -968,6 +971,8 @@ class KineticH:
             self.Internal.sigv[:,2] = self.jh.jhalpha_coef(self.mesh.ne, self.mesh.Te, no_null=True)
         elif self.ion_rate_option == "adas":
             self.Internal.sigv[:,2] = acd_adas(self.mesh.ne, self.mesh.Te) # ADAS ACD, density-dependent
+        elif self.ion_rate_option == "amjuel":
+            self.Internal.sigv[:,2] = sigmav_rec_h1s(self.mesh.Te) # Janev until AMJUEL recombination is implemented
         else:
             self.Internal.sigv[:,2] = sigmav_rec_h1s(self.mesh.Te)
 

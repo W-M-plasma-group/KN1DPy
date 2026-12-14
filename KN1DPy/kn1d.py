@@ -155,7 +155,7 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
 
     # --- Validate Config Options ---
 
-    valid_ion_rates = ['collrad', 'jh', 'janev', 'adas']
+    valid_ion_rates = ['collrad', 'jh', 'janev', 'adas', 'amjuel']
     cfg_h, coll_h, cfg_h2, coll_h2 = convert_config_dict_to_dataclasses(config) if isinstance(config, dict) else convert_config_file_to_dataclasses(config_path or './config.toml')
     ion_rate_option = cfg_h.ion_rate
     mesh_size_h2 = cfg_h2.mesh_size

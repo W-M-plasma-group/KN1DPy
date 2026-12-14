@@ -34,7 +34,7 @@ def test_missing_config_keys_use_verified_dataclass_defaults():
     assert collisions.SIMPLE_CX is False
 
 
-@pytest.mark.parametrize("ion_rate", ["adas", "jh", "janev", "collrad"])
+@pytest.mark.parametrize("ion_rate", ["adas", "jh", "janev", "collrad", "amjuel"])
 def test_valid_config_ionization_rate_is_propagated(ion_rate):
     config = {"kinetic_h": {"ion_rate": ion_rate}}
     kh_config, _, _, _ = convert_config_dict_to_dataclasses(config)
@@ -59,12 +59,14 @@ def test_direct_solver_config_fallback_is_adas():
         ("jh", "jh", "jh"),
         ("adas", "adas", "adas"),
         ("janev", "janev", "janev"),
+        ("amjuel", "amjuel", "janev"),
     ],
 )
 def test_solver_ionization_recombination_dispatch_is_exact(
     monkeypatch, ion_rate, ionization_name, recombination_name
 ):
     calls = []
+    amjuel_inputs = {}
 
     def collrad(ne, te):
         calls.append(("ionization", "collrad"))
@@ -95,6 +97,12 @@ def test_solver_ionization_recombination_dispatch_is_exact(
         calls.append(("recombination", "janev"))
         return np.full(te.shape, 8.0)
 
+    def amjuel(ne, te):
+        calls.append(("ionization", "amjuel"))
+        amjuel_inputs["ne"] = ne.copy()
+        amjuel_inputs["te"] = te.copy()
+        return np.full(te.shape, 9.0)
+
     monkeypatch.setattr(
         kinetic_h_module, "collrad_sigmav_ion_h0", collrad
     )
@@ -102,6 +110,7 @@ def test_solver_ionization_recombination_dispatch_is_exact(
     monkeypatch.setattr(kinetic_h_module, "acd_adas", acd)
     monkeypatch.setattr(kinetic_h_module, "sigmav_ion_h0", janev_ion)
     monkeypatch.setattr(kinetic_h_module, "sigmav_rec_h1s", janev_rec)
+    monkeypatch.setattr(kinetic_h_module, "sigmav_ion_h0_amjuel", amjuel)
 
     solver = KineticH.__new__(KineticH)
     solver.ion_rate_option = ion_rate
@@ -114,7 +123,7 @@ def test_solver_ionization_recombination_dispatch_is_exact(
         (),
         {"ne": np.array([1.0e18, 2.0e18]), "Te": np.array([10.0, 20.0])},
     )()
-    solver.vth = 1.0
+    solver.vth = 2.0
     solver.Internal = Kinetic_H_Internal()
 
     solver._init_sigv()
@@ -124,6 +133,17 @@ def test_solver_ionization_recombination_dispatch_is_exact(
     if ion_rate == "collrad":
         assert ("ionization", "janev") not in calls
         assert ("recombination", "janev") in calls
+    if ion_rate == "amjuel":
+        np.testing.assert_array_equal(amjuel_inputs["ne"], solver.mesh.ne)
+        np.testing.assert_array_equal(amjuel_inputs["te"], solver.mesh.Te)
+        np.testing.assert_array_equal(solver.Internal.sigv[:, 1], [9.0, 9.0])
+        np.testing.assert_array_equal(
+            solver.Internal.alpha_ion, solver.mesh.ne * 9.0 / solver.vth
+        )
+        np.testing.assert_array_equal(solver.Internal.sigv[:, 2], [8.0, 8.0])
+        np.testing.assert_array_equal(
+            solver.Internal.Rec, solver.mesh.ne * 8.0 / solver.vth
+        )
 
 
 def test_collrad_mesh_dispatch_matches_refined_estimator(monkeypatch):
