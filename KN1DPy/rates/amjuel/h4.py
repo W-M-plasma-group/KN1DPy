@@ -30,8 +30,9 @@ def evaluate_h4(
     electron density normalized by 1e14 m^-3. The coefficient matrix is
     indexed ``[temperature_power, density_power]`` and its exponential is in
     cm^3/s before SI conversion. Density is clipped to the supplied fit limits:
-    this evaluates the low-density corona or high-density limiting fit at the
-    corresponding boundary, including for zero density without taking log(0).
+    values outside the fitted density interval are evaluated at the
+    corresponding boundary. Zero density therefore uses the lower-density
+    boundary without taking log(0).
     Temperatures within the inclusive fit range are accepted; values outside
     that range raise ``ValueError`` rather than being extrapolated.
 

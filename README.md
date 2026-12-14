@@ -165,6 +165,8 @@ The AMJUEL option uses D. Reiter's January 13, 2020 AMJUEL H.4 reaction 2.1.5 (S
 
 With `ion_rate = "amjuel"`, the kinetic hydrogen ionization operator and both atomic-hydrogen spatial mesh estimates use AMJUEL with their local density and temperature profiles. With `ion_rate = "adas"`, the operator and both atomic-hydrogen mesh estimates use ADAS SCD. The molecular mesh rates are unchanged. Radiative recombination uses Janev with the AMJUEL ionization option.
 
+The standalone AMJUEL recombination rate uses D. Reiter's January 13, 2020 AMJUEL H.4 reaction 2.1.8 (effective hydrogenic recombination to H(1s), radiative plus three-body contributions; source reference [7], PDF p. 173 / printed p. 141). Its 9×9 natural-log polynomial uses electron temperature in eV, density scaled by `1e14 m^-3`, and coefficient order `[temperature_power, density_power]`; it returns `m^3/s`. The source fit range is `0.1–20,000 eV` and `1e14–1e22 m^-3`, with reported maximum and mean fit errors of 9.31% and 0.745%. Temperatures outside the inclusive fit range and nonfinite inputs, negative density, or nonpositive temperature are rejected. Densities below the fit range use the source-defined corona boundary; densities above it use the upper fit-boundary value. The rate is available through `sigmav_rec_h1s_amjuel` for direct coefficient evaluation and is not connected to solver dispatch.
+
 ### `collisions`
 
 Each flag enables or disables a specific collision channel:
