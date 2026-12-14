@@ -9,6 +9,7 @@ from .rates.janev.sigmav_h1s_h1s_hh import sigmav_h1s_h1s_hh
 from .rates.janev.sigmav_h1s_h2s_hh import sigmav_h1s_h2s_hh
 from .rates.janev.sigmav_ion_h0 import sigmav_ion_h0
 from .rates.janev.sigmav_ion_hh import sigmav_ion_hh
+from .rates.amjuel.sigmav_ion_h0 import sigmav_ion_h0_amjuel
 from .rates.johnson_hinnov.johnson_hinnov import Johnson_Hinnov
 from .utils import interp_1d, reverse
 
@@ -56,6 +57,14 @@ class KineticMesh:
             fctr        : float    = 0.3,
             ion_rate    : str      = 'adas',
         ):
+        """Build the neutral spatial and velocity meshes.
+
+        For atomic hydrogen with ``ion_rate='amjuel'``, both the initial and
+        refined ionization estimates use AMJUEL H.4 2.1.5 with their local
+        density and electron-temperature profiles. The initial estimate uses
+        the input profiles; the refined estimate uses interpolated profiles.
+        This option does not change molecular mesh rates.
+        """
 
         print("generating kinetic_" + mesh_type + "_mesh")
 
@@ -74,7 +83,11 @@ class KineticMesh:
 
         if mesh_type == 'h':
             # Estimate total reaction rate for destruction of hydrogen atoms and for interation with side walls
-            react_rate = n*sigmav_ion_h0(Te)
+            if ion_rate == 'amjuel':
+                ioniz_rate = sigmav_ion_h0_amjuel(n, Te)
+            else:
+                ioniz_rate = sigmav_ion_h0(Te)
+            react_rate = n*ioniz_rate
             # Set v0 to thermal speed to 10 eV neutral
             v0 = np.sqrt(2*10*CONST.Q / (mu*CONST.H_MASS))
 
@@ -136,6 +149,8 @@ class KineticMesh:
                 if (jh is None):
                     jh = Johnson_Hinnov()
                 ioniz_rate = jh.jhs_coef(nfine, Tefine, no_null = True)
+            elif ion_rate_option == 'amjuel':
+                ioniz_rate = sigmav_ion_h0_amjuel(nfine, Tefine)
             else:
                 ioniz_rate = sigmav_ion_h0(Tefine)
             react_rate = nfine*(ioniz_rate + sigmav_cx_h0(Tifine, np.full(xfine.shape, minE0))) + gamma_wall

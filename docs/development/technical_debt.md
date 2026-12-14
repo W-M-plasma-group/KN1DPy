@@ -102,7 +102,7 @@ Evidence classifications:
 - **Priority:** High
 - **Status:** Open; awaiting A2/A4 cutoff verification.
 - **Evidence classification:** Confirmed implementation limitation.
-- **Production source location:** [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L225).
+- **Production source location:** [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L240).
 - **Related verification requirements:** A2 velocity grid generation; A4 distribution functions and moments; A5 normalization.
 - **Description and evidence:** The production velocity-grid builder uses a fixed normalized `vmax=3.5`. The implementation fact is confirmed; the magnitude and operating envelope of truncation error are not yet established by the systematic suite.
 - **Potential consequences:** High-temperature, drifting, or otherwise broad distributions may have unresolved tails and biased moments.
@@ -158,7 +158,7 @@ Evidence classifications:
 - **Priority:** Medium
 - **Status:** Open; pending policy decision.
 - **Evidence classification:** Confirmed implementation limitation.
-- **Production source location:** [`utils.py`](../../KN1DPy/utils.py#L241), [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L110), [`kn1d.py`](../../KN1DPy/kn1d.py#L251).
+- **Production source location:** [`utils.py`](../../KN1DPy/utils.py#L241), [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L118), [`kn1d.py`](../../KN1DPy/kn1d.py#L251).
 - **Related verification requirements:** A6 spatial grid generation; B interpolation and remapping; E integration.
 - **Description and evidence:** `interp_1d` defaults to NaN fill; some call sites request extrapolation, while other interpolation calls use zero fill outside the source domain. These are different policies by implementation, not evidence that one is universally incorrect.
 - **Potential consequences:** Boundary behavior may vary across fields or call paths and affect conservation or endpoint values.
@@ -214,8 +214,9 @@ Evidence classifications:
 - **Priority:** High
 - **Status:** Open; intended normalization semantics pending confirmation.
 - **Evidence classification:** Confirmed by testing; confirmed implementation limitation. Whether it is a scientific defect depends on the formally adopted normalization contract.
-- **Production source location:** [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L217), [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L224).
+- **Production source location:** [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L232), [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L239).
 - **Related verification requirements:** A2-04 energy-bin insertion; A2-05 temperature normalization; A5 normalization and dimensional consistency.
+- **Sequencing constraint:** Resolve before HYDHEL charge-exchange integration.
 - **Description and evidence:** `create_vr_vx_mesh` concatenates positive `E0` entries to the local `Ti` array before computing `Tnorm=np.nanmean(Ti)`. Its docstring describes `Tnorm` as the average of the ion-temperature profile. The focused A2 test with `Ti=[1,4]` and `E0=[1.5,2.5]` expected the profile mean `2.5` but production returned `2.25`. The behavior is confirmed; whether energy bins are intended to contribute to the mean has not been established.
 - **Potential consequences:** Adding velocity-resolution targets can change the normalization scale, normalized grid coordinates, and physical interpretation of all generated velocities, rather than only adding target bins.
 - **Proposed resolution:** Formally decide whether `Tnorm` is the mean of the original ion-temperature profile or a mean over a transformed data set. If the documented profile mean is intended, compute it before adding `E0`; retain `E0` only for grid spacing/insertion as specified. If another weighting is intended, document and independently derive it.
@@ -230,6 +231,7 @@ Evidence classifications:
 - **Evidence classification:** Confirmed by testing.
 - **Production source location:** [`interp_fvrvxx.py`](../../KN1DPy/interp_fvrvxx.py#L221), [`create_shifted_maxwellian.py`](../../KN1DPy/create_shifted_maxwellian.py#L152), [`create_shifted_maxwellian.py`](../../KN1DPy/create_shifted_maxwellian.py#L154).
 - **Related verification requirements:** B identity remapping and normalization remapping; A3-A5 physical moment preservation. NUM-008 and NUM-009 are related hypotheses, not confirmed by this result.
+- **Sequencing constraint:** Resolve before extensive integrated scientific comparisons. A single representative model comparison does not constitute that broader verification.
 - **Description and evidence:** The A6/B focused run on 2026-12-09 (2 passed, 2 failed, 4 warnings in 0.32 seconds) observed NaNs from `interp_fvrvxx` for an identical-mesh Maxwellian at the first spatial sample and for a same-physical-domain remap between different `Tnorm` values. Runtime warnings identify divide-by-zero in the positivity scale calculation and invalid multiplication in the corrected distribution. This confirms nonfinite output for these selected valid inputs; it does not establish that the overlap factor or density rescaling caused the result.
 - **Potential consequences:** Invalid distribution values can contaminate subsequent moments and solver calculations even for identity or physically equivalent remaps.
 - **Proposed resolution:** Investigate correction-scale and zero-denominator cases using the preserved identity and normalization references; separate overlap projection, moment compensation, and density rescaling. Do not infer a root cause from the warning alone.
@@ -242,12 +244,13 @@ Evidence classifications:
 - **Priority:** Medium
 - **Status:** Open; database-consistency correction pending.
 - **Evidence classification:** Confirmed implementation limitation.
-- **Production source location:** [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L77), [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L132), [`kinetic_h.py`](../../KN1DPy/kinetic_h.py#L957).
+- **Production source location:** [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L87), [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L153), [`kinetic_h.py`](../../KN1DPy/kinetic_h.py#L962).
 - **Related verification requirements:** A03.2 ionization configuration verification and A03 database integration.
-- **Description and evidence:** The initial atomic mesh estimate uses Janev `sigmav_ion_h0` unconditionally. The refined mesh estimator uses Janev for every mode except COLLRAD and Johnson-Hinnov, so `"adas"` does not use ADAS SCD even though `KineticH._init_sigv` selects `scd_adas`.
+- **Description and evidence:** The initial atomic mesh estimate uses Janev `sigmav_ion_h0` except when `"amjuel"` is selected, in which case it uses AMJUEL H.4 2.1.5. The refined mesh estimator selects COLLRAD, Johnson-Hinnov, or AMJUEL for those respective options and otherwise uses Janev. Therefore `"adas"` still uses Janev for both mesh estimates even though `KineticH._init_sigv` selects ADAS SCD.
 - **Potential consequences:** Mesh extent and optical-depth scaling can differ from the coefficient used by the kinetic operator.
-- **Proposed resolution:** Route mesh-estimate ionization through the selected coefficient interface without changing the operator. Preserve existing defaults until database dispatch is intentionally changed.
-- **Closure criteria:** A coefficient-switch test demonstrates identical selected ionization coefficients in the mesh and solver paths and records any deliberate mesh-only approximation.
+- **Proposed resolution:** Correct the ADAS mesh estimates to use ADAS SCD without changing the operator or unrelated legacy model behavior.
+- **Closure criteria:** A coefficient-switch test demonstrates ADAS SCD selection in both mesh estimates and alignment with the solver path, with any deliberate mesh-only approximation documented.
+- **Sequencing constraint:** Address after the representative integrated ionization verification is complete.
 - **Resolution commit:** None.
 
 ### NUM-018: Full-CX matrix is initialized when CX is disabled or in simple mode

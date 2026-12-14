@@ -1,3 +1,13 @@
+"""Verify AMJUEL H.4 source data and the evaluator's scientific contract.
+
+The source coefficient matrix is transcribed independently below and compared
+exactly with production data. The direct double-sum reference avoids the
+production polynomial helper; ``rtol=1e-10`` permits floating evaluation-order
+differences over the fit domain, while the asymmetric synthetic case uses
+``rtol=2e-15`` to catch index transposition. Other tests cover units,
+normalization, broadcasting, limits, and rejected inputs.
+"""
+
 import numpy as np
 import pytest
 

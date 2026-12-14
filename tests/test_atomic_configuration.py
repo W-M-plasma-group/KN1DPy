@@ -206,6 +206,50 @@ def test_adas_mesh_dispatch_still_uses_janev_refined_estimator(monkeypatch):
     assert calls.count("janev") >= 1
 
 
+def test_amjuel_mesh_dispatch_propagates_local_profiles_to_both_estimates(monkeypatch):
+    """Check AMJUEL selection and profiles at both mesh-estimate stages."""
+    inputs = []
+
+    def amjuel(ne, te):
+        ne = np.asarray(ne)
+        te = np.asarray(te)
+        inputs.append((ne.copy(), te.copy()))
+        return np.full(te.shape, 1e-14)
+
+    monkeypatch.setattr(
+        "KN1DPy.kinetic_mesh.sigmav_ion_h0_amjuel",
+        amjuel,
+    )
+    monkeypatch.setattr(
+        "KN1DPy.kinetic_mesh.sigmav_ion_h0",
+        lambda te: pytest.fail("AMJUEL mesh estimation must not use Janev"),
+    )
+    monkeypatch.setattr(
+        "KN1DPy.kinetic_mesh.sigmav_cx_h0",
+        lambda ti, e: np.full(np.asarray(ti).shape, 1e-14),
+    )
+
+    ne = np.array([1.0e18, 2.0e18])
+    te = np.array([10.0, 20.0])
+    KineticMesh(
+        "h",
+        1,
+        np.array([0.0, 1.0]),
+        te,
+        te,
+        ne,
+        np.array([0.0, 0.0]),
+        nv=4,
+        ion_rate="amjuel",
+    )
+
+    assert len(inputs) == 2
+    np.testing.assert_array_equal(inputs[0][0], ne)
+    np.testing.assert_array_equal(inputs[0][1], te)
+    np.testing.assert_allclose(inputs[1][0], np.linspace(ne[0], ne[1], 1001))
+    np.testing.assert_allclose(inputs[1][1], np.linspace(te[0], te[1], 1001))
+
+
 def test_recombination_enablement_is_independent_of_data_selection():
     solver = KineticH.__new__(KineticH)
     solver.Internal = Kinetic_H_Internal()

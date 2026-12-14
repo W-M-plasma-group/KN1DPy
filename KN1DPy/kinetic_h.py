@@ -972,7 +972,7 @@ class KineticH:
         elif self.ion_rate_option == "adas":
             self.Internal.sigv[:,2] = acd_adas(self.mesh.ne, self.mesh.Te) # ADAS ACD, density-dependent
         elif self.ion_rate_option == "amjuel":
-            self.Internal.sigv[:,2] = sigmav_rec_h1s(self.mesh.Te) # Janev until AMJUEL recombination is implemented
+            self.Internal.sigv[:,2] = sigmav_rec_h1s(self.mesh.Te)
         else:
             self.Internal.sigv[:,2] = sigmav_rec_h1s(self.mesh.Te)
 

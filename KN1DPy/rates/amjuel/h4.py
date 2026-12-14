@@ -1,4 +1,10 @@
-"""Evaluation of AMJUEL H.4 rate-coefficient fits."""
+"""Evaluate AMJUEL H.4 logarithmic rate-coefficient fits.
+
+For coefficients a[i, j], the fit is ln(kappa / (cm^3 s^-1)) =
+sum(a[i, j] * ln(Te / eV)**i * ln(ne_fit / (1e14 m^-3))**j). The first matrix
+index is temperature power and the second is density power. The exponentiated
+fit is converted from cm^3/s to m^3/s by the evaluator.
+"""
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -20,10 +26,17 @@ def evaluate_h4(
 ) -> float | NDArray[np.float64]:
     """Evaluate an H.4 polynomial and return the coefficient in m^3/s.
 
-    The coefficient matrix is indexed ``[temperature_power, density_power]``.
+    The polynomial uses natural logarithms of electron temperature in eV and
+    electron density normalized by 1e14 m^-3. The coefficient matrix is
+    indexed ``[temperature_power, density_power]`` and its exponential is in
+    cm^3/s before SI conversion. Density is clipped to the supplied fit limits:
+    this evaluates the low-density corona or high-density limiting fit at the
+    corresponding boundary, including for zero density without taking log(0).
+    Temperatures within the inclusive fit range are accepted; values outside
+    that range raise ``ValueError`` rather than being extrapolated.
+
     Inputs are broadcast using NumPy rules. Scalar inputs return a Python
     ``float``; otherwise the result is an ndarray with the broadcast shape.
-    Densities outside the tabulated range use the corresponding limiting fit.
     """
     density = np.asarray(ne_m3, dtype=np.float64)
     temperature = np.asarray(te_ev, dtype=np.float64)

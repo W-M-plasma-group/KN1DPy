@@ -1,4 +1,11 @@
-"""Source data and fit metadata for AMJUEL H.4 hydrogen ionization."""
+"""Published fit data and metadata for AMJUEL H.4 hydrogen ionization.
+
+The coefficients are from D. Reiter's January 13, 2020 AMJUEL H.4 reaction
+2.1.5 (Sawada-Fujimoto effective hydrogen ionization; printed page 135, PDF
+page 167). The 9-by-9 matrix stores ``a[i, j]`` at
+``[temperature_power, density_power]`` for the natural-log fit described in
+``h4.py``. The original coefficient precision is retained.
+"""
 
 import numpy as np
 from numpy.typing import NDArray

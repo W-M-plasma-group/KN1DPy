@@ -222,4 +222,12 @@ This log records significant development decisions and checkpoints. New entries 
 - Tests verify configuration propagation, model dispatch, exact electron-density/temperature propagation, normalized ionization coefficient and density factors, selected Janev recombination, and legacy dispatches.
 - No collision operator, spatial mesh generation, or mesh rate estimator was changed. The mesh estimator continues its existing Janev behavior pending a later spatial-mesh task.
 - Verification with `.venv`: **80 atomic/evaluator tests passed**; full suite **194 passed, 15 failed**. The 15 failures are the same baseline numerical failures (NUM-016: 2 remapping, NUM-001: 12 geometry/shape validation, NUM-015: 1 normalization); no new failures or regression environment errors.
-- Solver integration and its documentation/tests remain uncommitted for human review. Stop before spatial mesh integration; do not push.
+- Solver integration was committed separately as `2cb508e`; it was not pushed.
+
+## 2026-12-14: A03.4a.5 AMJUEL Spatial Mesh Integration
+
+- Added AMJUEL H.4 ionization to both atomic-hydrogen mesh rate estimates: the initial estimate receives the input density and electron-temperature profiles, and the refined estimate receives their interpolated local profiles. Existing non-AMJUEL dispatch is unchanged, including the ADAS refined-estimator Janev fallback; NUM-017 is not corrected here.
+- Added a targeted test that verifies AMJUEL is selected for both estimates and receives the expected coarse and refined profiles. README configuration guidance now describes the mesh behavior.
+- Verification with `.venv`: **81 atomic/evaluator tests passed**; full suite **195 passed, 15 failed, 21 warnings**. The failures match the established baseline (NUM-016: 2 remapping, NUM-001: 12 geometry/shape validation, NUM-015: 1 normalization); no new failures or regression-environment errors. Regression snapshot/reference files were not modified.
+- Solver integration is committed separately as `2cb508e`; the mesh implementation, tests, and documentation are scoped to this checkpoint. AMJUEL recombination and charge exchange are not implemented.
+- Documentation review records the reaction provenance, fit equation conventions, units, validity and dispatch behavior. NUM-017 is sequenced after integrated ionization verification; NUM-016 before extensive integrated comparisons; NUM-015 before HYDHEL charge-exchange integration.

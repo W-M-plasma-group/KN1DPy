@@ -161,7 +161,9 @@ As well as the inputs, the settings for each run (e.g choice of atomic rate coef
 | `extra_energy_bins_eV` | Additional velocity grid points at the specified energies (eV). `kinetic_h` has no hardcoded energy bins, but `kinetic_h2` already has hardcoded energy bins at `0.003, 0.01, 0.03, 0.1, 0.3, 1.0, 3.0`, so any `kinetic_h2` inputs here will be in addition to these. Default `[]`. |
 | `ion_rate`       | Ionization rate method: `"adas"` (recommended), `"jh"` (Johnson–Hinnov), `"collrad"`, `"janev"`, or `"amjuel"` (Sawada–Fujimoto H.4 2.1.5). (`kinetic_h` only) |
 
-With `ion_rate = "amjuel"`, atomic hydrogen ionization uses AMJUEL H.4 reaction 2.1.5 and radiative recombination remains Janev until AMJUEL recombination is implemented. Spatial mesh rate estimation remains unchanged and is not yet AMJUEL-aware.
+The AMJUEL option uses D. Reiter's January 13, 2020 AMJUEL H.4 reaction 2.1.5 (Sawada–Fujimoto effective hydrogen ionization). Its natural-log polynomial uses electron temperature in eV, density scaled by `1e14 m^-3`, and coefficient order `[temperature_power, density_power]`; the returned rate coefficient is in `m^3/s`. The fit accepts `0.1–20,000 eV`; temperatures outside that range and nonfinite inputs, negative density, or nonpositive temperature are rejected. Densities below `1e14 m^-3` use the corona-limit boundary, including zero density, and densities above `1e22 m^-3` use the high-density LTE boundary.
+
+With `ion_rate = "amjuel"`, the kinetic hydrogen ionization operator and both atomic-hydrogen spatial mesh estimates use AMJUEL with their local density and temperature profiles. The molecular mesh rates are unchanged. Radiative recombination uses Janev with this ionization option. The existing ADAS spatial mesh estimate still uses Janev rather than ADAS SCD (NUM-017).
 
 ### `collisions`
 

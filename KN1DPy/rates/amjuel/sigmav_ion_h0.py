@@ -16,15 +16,20 @@ from .h4_ion_h0_data import (
 def sigmav_ion_h0_amjuel(
     ne_m3: ArrayLike, Te_eV: ArrayLike
 ) -> float | NDArray[np.float64]:
-    """Return AMJUEL H.4 2.1.5 hydrogen ionization in m^3/s.
+    """Return Sawada-Fujimoto effective H ionization from AMJUEL H.4 2.1.5.
 
-    Electron density is in m^-3 and electron temperature is in eV. Inputs are
-    broadcast using NumPy rules: two scalar inputs return a Python float;
-    otherwise an ndarray with the broadcast shape is returned. Temperatures
-    must be within 0.1–20,000 eV. Densities below 1e14 m^-3 use the corona
-    limit; densities above 1e22 m^-3 use the high-density LTE limit.
-    Negative/nonfinite densities and nonpositive/nonfinite temperatures raise
-    ``ValueError``.
+    Source: D. Reiter, January 13, 2020, AMJUEL H.4 reaction 2.1.5. Electron
+    density is in m^-3, electron temperature in eV, and the returned coefficient
+    in m^3/s. The source polynomial uses natural logarithms and density scaled
+    by 1e14 m^-3, with coefficients ordered
+    ``[temperature_power, density_power]``.
+
+    Temperatures from 0.1 through 20,000 eV are accepted; outside that range
+    raises ``ValueError``. Densities below 1e14 m^-3 evaluate at the corona
+    boundary, while densities above 1e22 m^-3 evaluate at the high-density LTE
+    boundary. Negative or nonfinite densities and nonpositive or nonfinite
+    temperatures raise ``ValueError``. Inputs use NumPy broadcasting; scalar
+    inputs return a Python float and array inputs return an ndarray.
     """
     return evaluate_h4(
         ne_m3,
