@@ -163,7 +163,7 @@ As well as the inputs, the settings for each run (e.g choice of atomic rate coef
 
 The AMJUEL option uses D. Reiter's January 13, 2020 AMJUEL H.4 reaction 2.1.5 (Sawada–Fujimoto effective hydrogen ionization). Its natural-log polynomial uses electron temperature in eV, density scaled by `1e14 m^-3`, and coefficient order `[temperature_power, density_power]`; the returned rate coefficient is in `m^3/s`. The fit accepts `0.1–20,000 eV`; temperatures outside that range and nonfinite inputs, negative density, or nonpositive temperature are rejected. Densities below `1e14 m^-3` use the corona-limit boundary, including zero density, and densities above `1e22 m^-3` use the high-density LTE boundary.
 
-With `ion_rate = "amjuel"`, the kinetic hydrogen ionization operator and both atomic-hydrogen spatial mesh estimates use AMJUEL with their local density and temperature profiles. The molecular mesh rates are unchanged. Radiative recombination uses Janev with this ionization option. The existing ADAS spatial mesh estimate still uses Janev rather than ADAS SCD (NUM-017).
+With `ion_rate = "amjuel"`, the kinetic hydrogen ionization operator and both atomic-hydrogen spatial mesh estimates use AMJUEL with their local density and temperature profiles. With `ion_rate = "adas"`, the operator and both atomic-hydrogen mesh estimates use ADAS SCD. The molecular mesh rates are unchanged. Radiative recombination uses Janev with the AMJUEL ionization option.
 
 ### `collisions`
 

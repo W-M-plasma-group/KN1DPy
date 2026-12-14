@@ -3,6 +3,7 @@ from numpy.typing import NDArray
 
 from .common import constants as CONST
 from .rates.collrad.collrad_sigmav_ion_h0 import collrad_sigmav_ion_h0
+from .rates.adas.adas_ionisation import scd_adas
 from .rates.janev.sigmav_cx_h0 import sigmav_cx_h0
 from .rates.janev.sigmav_cx_hh import sigmav_cx_hh
 from .rates.janev.sigmav_h1s_h1s_hh import sigmav_h1s_h1s_hh
@@ -59,11 +60,12 @@ class KineticMesh:
         ):
         """Build the neutral spatial and velocity meshes.
 
-        For atomic hydrogen with ``ion_rate='amjuel'``, both the initial and
-        refined ionization estimates use AMJUEL H.4 2.1.5 with their local
-        density and electron-temperature profiles. The initial estimate uses
-        the input profiles; the refined estimate uses interpolated profiles.
-        This option does not change molecular mesh rates.
+        For atomic hydrogen, ``ion_rate='adas'`` uses ADAS SCD and
+        ``ion_rate='amjuel'`` uses AMJUEL H.4 2.1.5 in both the initial and
+        refined ionization estimates. Both receive local electron density
+        in m^-3 and temperature in eV; the initial estimate uses the input
+        profiles, while the refined estimate uses interpolated profiles.
+        These options do not change molecular mesh rates.
         """
 
         print("generating kinetic_" + mesh_type + "_mesh")
@@ -83,7 +85,9 @@ class KineticMesh:
 
         if mesh_type == 'h':
             # Estimate total reaction rate for destruction of hydrogen atoms and for interation with side walls
-            if ion_rate == 'amjuel':
+            if ion_rate == 'adas':
+                ioniz_rate = scd_adas(n, Te)
+            elif ion_rate == 'amjuel':
                 ioniz_rate = sigmav_ion_h0_amjuel(n, Te)
             else:
                 ioniz_rate = sigmav_ion_h0(Te)
@@ -149,6 +153,8 @@ class KineticMesh:
                 if (jh is None):
                     jh = Johnson_Hinnov()
                 ioniz_rate = jh.jhs_coef(nfine, Tefine, no_null = True)
+            elif ion_rate_option == 'adas':
+                ioniz_rate = scd_adas(nfine, Tefine)
             elif ion_rate_option == 'amjuel':
                 ioniz_rate = sigmav_ion_h0_amjuel(nfine, Tefine)
             else:

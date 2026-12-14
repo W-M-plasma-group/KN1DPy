@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 import KN1DPy.kinetic_h as kinetic_h_module
+import KN1DPy.kinetic_mesh as kinetic_mesh_module
 from KN1DPy.common.Kinetic_H import Kinetic_H_Internal
 from KN1DPy.kinetic_h import KineticH
 from KN1DPy.kinetic_mesh import KineticMesh
@@ -179,31 +180,53 @@ def test_collrad_mesh_dispatch_matches_refined_estimator(monkeypatch):
     assert "collrad_refined" in calls
 
 
-def test_adas_mesh_dispatch_still_uses_janev_refined_estimator(monkeypatch):
+def test_adas_mesh_dispatch_uses_adas_for_both_estimates(monkeypatch):
+    inputs = []
     calls = []
+
+    def adas(ne, te):
+        calls.append("adas")
+        ne = np.asarray(ne)
+        te = np.asarray(te)
+        inputs.append((ne.copy(), te.copy()))
+        return np.full(te.shape, 1e-14)
+
+    def janev(te):
+        calls.append("janev")
+        return np.full(np.asarray(te).shape, 1e-14)
+
+    monkeypatch.setattr(kinetic_mesh_module, "scd_adas", adas)
     monkeypatch.setattr(
-        "KN1DPy.kinetic_mesh.sigmav_ion_h0",
-        lambda te: calls.append("janev")
-        or np.full(np.asarray(te).shape, 1e-14),
+        kinetic_mesh_module,
+        "sigmav_ion_h0",
+        janev,
     )
     monkeypatch.setattr(
-        "KN1DPy.kinetic_mesh.sigmav_cx_h0",
+        kinetic_mesh_module,
+        "sigmav_cx_h0",
         lambda ti, e: np.full(np.asarray(ti).shape, 1e-14),
     )
 
+    ne = np.array([1.0e18, 2.0e18])
+    te = np.array([10.0, 20.0])
     KineticMesh(
         "h",
         1,
         np.array([0.0, 1.0]),
-        np.array([10.0, 20.0]),
-        np.array([10.0, 20.0]),
-        np.array([1.0e18, 1.0e18]),
+        te,
+        te,
+        ne,
         np.array([0.0, 0.0]),
         nv=4,
         ion_rate="adas",
     )
 
-    assert calls.count("janev") >= 1
+    assert calls == ["adas", "adas"]
+    assert len(inputs) == 2
+    np.testing.assert_array_equal(inputs[0][0], ne)
+    np.testing.assert_array_equal(inputs[0][1], te)
+    np.testing.assert_allclose(inputs[1][0], np.linspace(ne[0], ne[1], 1001))
+    np.testing.assert_allclose(inputs[1][1], np.linspace(te[0], te[1], 1001))
 
 
 def test_amjuel_mesh_dispatch_propagates_local_profiles_to_both_estimates(monkeypatch):

@@ -242,16 +242,16 @@ Evidence classifications:
 
 - **Date identified:** 2026-12-10
 - **Priority:** Medium
-- **Status:** Open; database-consistency correction pending.
+- **Status:** Resolved; correction approved and verification complete.
 - **Evidence classification:** Confirmed implementation limitation.
 - **Production source location:** [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L87), [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L153), [`kinetic_h.py`](../../KN1DPy/kinetic_h.py#L962).
 - **Related verification requirements:** A03.2 ionization configuration verification and A03 database integration.
-- **Description and evidence:** The initial atomic mesh estimate uses Janev `sigmav_ion_h0` except when `"amjuel"` is selected, in which case it uses AMJUEL H.4 2.1.5. The refined mesh estimator selects COLLRAD, Johnson-Hinnov, or AMJUEL for those respective options and otherwise uses Janev. Therefore `"adas"` still uses Janev for both mesh estimates even though `KineticH._init_sigv` selects ADAS SCD.
+- **Description and evidence:** The original implementation used Janev `sigmav_ion_h0` for both `"adas"` mesh estimates even though `KineticH._init_sigv` selects ADAS SCD. A targeted test reproduced the mismatch before the fix (`['janev', 'janev']`). The current worktree dispatches ADAS SCD at both estimates and verifies the input and interpolated density/temperature profiles. A representative MAST-U before/after comparison completed successfully; see the 2026-12-14 development-log entry.
 - **Potential consequences:** Mesh extent and optical-depth scaling can differ from the coefficient used by the kinetic operator.
 - **Proposed resolution:** Correct the ADAS mesh estimates to use ADAS SCD without changing the operator or unrelated legacy model behavior.
 - **Closure criteria:** A coefficient-switch test demonstrates ADAS SCD selection in both mesh estimates and alignment with the solver path, with any deliberate mesh-only approximation documented.
-- **Sequencing constraint:** Address after the representative integrated ionization verification is complete.
-- **Resolution commit:** None.
+- **Sequencing constraint:** Satisfied; representative integrated ionization verification was completed before this correction.
+- **Resolution commit:** Pending checkpoint commit.
 
 ### NUM-018: Full-CX matrix is initialized when CX is disabled or in simple mode
 
