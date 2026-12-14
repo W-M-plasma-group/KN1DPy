@@ -197,3 +197,20 @@ This log records significant development decisions and checkpoints. New entries 
 - Do not perform a scientific comparison of simple and full CX.
 - Address numerical deficiencies separately only where justified.
 - Defer helium, general species dependence and Z to A04.
+
+## 2026-12-14: A03.4a.2–3 AMJUEL H.4 Hydrogen Ionization
+
+- Added a reusable NumPy AMJUEL H.4 evaluator, separate reaction data/metadata, and a hydrogen ionization wrapper for Reiter (January 13, 2020), H.4 reaction 2.1.5 (Sawada–Fujimoto), transcribed from PDF p. 167 / printed p. 135.
+- The fit uses natural logarithms, density scaled by \(10^{14}\,\mathrm{m^{-3}}\), coefficient order `[temperature_power, density_power]`, and converts \(\mathrm{cm^3\,s^{-1}}\) to \(\mathrm{m^3\,s^{-1}}\). Temperatures are accepted only in the documented 0.1–20,000 eV range; density outside \(10^{14}\)–\(10^{22}\,\mathrm{m^{-3}}\) uses the source's corona/LTE boundary fit. Zero density therefore uses the corona limit without taking `log(0)`.
+- Added source-coefficient checks, asymmetric synthetic-polynomial tests, independent direct double-sum references over the full documented temperature range, scalar/array/broadcasting, density limits, and invalid-input coverage.
+- Independently parsed PDF page 167's three coefficient blocks and verified all 81 values and their `[temperature_power, density_power]` ordering exactly against the implementation data.
+- Verification with `.venv`: new AMJUEL tests plus the four existing atomic modules **78 passed**; complete suite **192 passed, 15 failed, 21 warnings**. The 15 failures match the established baseline exactly (NUM-016: 2 remapping, NUM-001: 12 geometry/shape validation, NUM-015: 1 temperature-normalization); no regression-environment errors or new failures.
+- No ADAS, Johnson–Hinnov, or Lyman-opaque variant was substituted. AMJUEL data was not copied outside the workspace or pushed; redistribution remains unresolved.
+
+## 2026-12-14: A03.4a Scientific Comparison and Runtime Audit
+
+- Confirmed the source PDF is only referenced as scientific provenance: the 9×9 coefficient array and fixed reaction metadata are constructed once at module import. The evaluator performs vectorized NumPy evaluation without file access, PDF parsing, added dependencies, or extra caching. The tests and verification script require no AMJUEL PDF.
+- Added `scripts/verify_amjuel_h4.py`, a standalone module using existing project rate functions, NumPy, and Matplotlib. It evaluates AMJUEL, ADAS SCD, Johnson–Hinnov, COLLRAD, and Janev at \(n_e=10^{19}\,\mathrm{m^{-3}}\), with 1–4000 eV temperature coverage; it also checks the direct 81-term reference and AMJUEL density limits. No script is collected by pytest.
+- The generated scientific outputs are retained locally under ignored `Results/amjuel_h4_verification/`: four PNG/PDF figure pairs, four CSV datasets, and `scientific_summary.md`. Model differences are distinct database/model results (up to 75.78% in this comparison); they are not evaluator error. Johnson–Hinnov is clipped above its 810.981 eV knot ceiling. The maximum production-versus-direct-sum numerical difference is \(3.317\times10^{-9}\%\).
+- Restored Matplotlib 3.11.2 into `.venv`; it was already declared in `pyproject.toml`. No dependency manifest changed. Focused evaluator and atomic verification remains 78 passing tests (23 AMJUEL plus 55 existing atomic tests); the complete-suite baseline remains 192 passes and the same 15 known numerical failures, with no regression environment errors.
+- Evaluator checkpoint is ready for its separate commit before solver integration. The AMJUEL recombination choice for a future `ion_rate="amjuel"` solver setting still requires explicit approval because the existing configuration couples ionization and recombination selection.
