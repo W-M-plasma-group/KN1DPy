@@ -315,10 +315,11 @@ def test_zero_and_constant_recombination_and_ion_density_correction(monkeypatch)
 
     monkeypatch.setattr(
         kinetic_h_module,
-        "sigmav_rec_h1s",
-        lambda te: np.full(te.shape, krec),
+        "sigmav_rec_h1s_amjuel",
+        lambda ne, te: np.full(te.shape, krec),
     )
     solver.ion_rate_option = "janev"
+    solver.recomb_rate_option = "amjuel"
     solver._init_sigv()
     np.testing.assert_allclose(
         solver.Internal.Rec,

@@ -267,6 +267,20 @@ Evidence classifications:
 - **Closure criteria:** Disabled/full-CX mode tests confirm that cross-section evaluation occurs only in the full-CX path; simple-CX behavior remains unchanged.
 - **Resolution commit:** None.
 
+### NUM-019: Johnson–Hinnov recombination coefficient units are undocumented consistently
+
+- **Date identified:** 2026-12-14
+- **Priority:** Medium
+- **Status:** Open; scientific unit verification required.
+- **Evidence classification:** Confirmed documentation and usage discrepancy.
+- **Production source location:** [`johnson_hinnov.py`](../../KN1DPy/rates/johnson_hinnov/johnson_hinnov.py#L158), [`kinetic_h.py`](../../KN1DPy/kinetic_h.py#L1010).
+- **Related verification requirements:** AMJUEL recombination integration and future cross-model scientific comparisons.
+- **Description and evidence:** `Johnson_Hinnov.jhalpha_coef` documents its return as `m^-6 s^-1`, while the kinetic solver stores that value as a recombination coefficient and uses it in `Internal.Rec = ne * coefficient / vth`, followed by the density-product recombination source. This is a confirmed inconsistency between the method's stated units and the solver's usage; the correct interpretation of the original Johnson–Hinnov data has not been independently established.
+- **Potential consequences:** Johnson–Hinnov recombination source magnitudes and cross-model comparisons may use an incorrect unit interpretation.
+- **Proposed resolution:** Trace the tabulated quantity and any required density scaling to the original Johnson–Hinnov source, independently verify dimensions and representative values, then update the method documentation or solver conversion as justified.
+- **Closure criteria:** Source provenance establishes the returned quantity's units; a numerical check verifies any conversion; focused rate and operator tests demonstrate dimensionally consistent source behavior.
+- **Resolution commit:** None.
+
 ## ARCH Issues
 
 ### ARCH-001: Particle mass is restricted to hydrogen/deuterium

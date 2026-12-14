@@ -13,6 +13,8 @@ from scipy import interpolate
 
 # --- Configuration dataclasses ---
 
+VALID_RECOMB_RATE_OPTIONS = ("janev", "adas", "jh", "amjuel")
+
 @dataclass
 class KHConfig:
     '''Configuration settings for KN1DPy'''
@@ -22,6 +24,7 @@ class KHConfig:
     extra_energy_bins_eV: NDArray = field(default_factory=lambda: np.array([]))
     ci_test: bool = False
     alpha_cx_test: bool = False
+    recomb_rate: str | None = None
 
 @dataclass
 class KHCollisions:
@@ -136,6 +139,7 @@ def convert_config_dict_to_dataclasses(config: dict[str, Any] | None = None) -> 
         np.atleast_1d(kh_cfg_dict.get('extra_energy_bins_eV', [])),
         kh_cfg_dict.get('ci_test', False),
         kh_cfg_dict.get('alpha_cx_test', False),
+        kh_cfg_dict.get('recomb_rate'),
     )
     kh_coll = KHCollisions(
         coll_dict.get('H2_H_EL', False),

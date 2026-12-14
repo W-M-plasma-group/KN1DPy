@@ -22,6 +22,7 @@ def test_atomic_config_dataclass_defaults():
     assert config.grid_fctr == 0.3
     assert config.ci_test is False
     assert config.alpha_cx_test is False
+    assert config.recomb_rate is None
     assert collisions.H_P_CX is False
     assert collisions.SIMPLE_CX is False
 
@@ -31,6 +32,7 @@ def test_missing_config_keys_use_verified_dataclass_defaults():
     assert config.ion_rate == "adas"
     assert config.mesh_size == 10
     assert config.grid_fctr == 0.3
+    assert config.recomb_rate is None
     assert collisions.H_P_CX is False
     assert collisions.SIMPLE_CX is False
 
@@ -40,6 +42,13 @@ def test_valid_config_ionization_rate_is_propagated(ion_rate):
     config = {"kinetic_h": {"ion_rate": ion_rate}}
     kh_config, _, _, _ = convert_config_dict_to_dataclasses(config)
     assert kh_config.ion_rate == ion_rate
+
+
+@pytest.mark.parametrize("recomb_rate", ["janev", "adas", "jh", "amjuel"])
+def test_valid_config_recombination_rate_is_propagated(recomb_rate):
+    config = {"kinetic_h": {"recomb_rate": recomb_rate}}
+    kh_config, _, _, _ = convert_config_dict_to_dataclasses(config)
+    assert kh_config.recomb_rate == recomb_rate
 
 
 def test_direct_solver_config_fallback_is_adas():
@@ -145,6 +154,95 @@ def test_solver_ionization_recombination_dispatch_is_exact(
         np.testing.assert_array_equal(
             solver.Internal.Rec, solver.mesh.ne * 8.0 / solver.vth
         )
+
+
+@pytest.mark.parametrize(
+    ("recomb_rate", "recombination_name", "coefficient"),
+    [
+        ("janev", "janev", np.array([2.0, 3.0])),
+        ("adas", "adas", np.array([4.0, 5.0])),
+        ("jh", "jh", np.array([6.0, 7.0])),
+        ("amjuel", "amjuel", np.array([8.0, 9.0])),
+    ],
+)
+def test_explicit_recombination_selection_is_independent_and_propagates_inputs(
+    monkeypatch, recomb_rate, recombination_name, coefficient
+):
+    calls = []
+    mesh_ne = np.array([1.0e18, 2.0e18])
+    mesh_te = np.array([10.0, 20.0])
+    amjuel_inputs = {}
+
+    def amjuel_ion(ne, te):
+        calls.append("ionization_amjuel")
+        return np.full(te.shape, 9.0)
+
+    def janev_rec(te):
+        calls.append("recombination_janev")
+        return coefficient
+
+    def adas_rec(ne, te):
+        calls.append("recombination_adas")
+        return coefficient
+
+    def amjuel_rec(ne, te):
+        calls.append("recombination_amjuel")
+        amjuel_inputs["ne"] = ne.copy()
+        amjuel_inputs["te"] = te.copy()
+        return coefficient
+
+    class MockJH:
+        def jhalpha_coef(self, ne, te, no_null=False):
+            calls.append("recombination_jh")
+            return coefficient
+
+    monkeypatch.setattr(kinetic_h_module, "sigmav_ion_h0_amjuel", amjuel_ion)
+    monkeypatch.setattr(kinetic_h_module, "sigmav_rec_h1s", janev_rec)
+    monkeypatch.setattr(kinetic_h_module, "acd_adas", adas_rec)
+    monkeypatch.setattr(
+        kinetic_h_module, "sigmav_rec_h1s_amjuel", amjuel_rec
+    )
+
+    solver = KineticH.__new__(KineticH)
+    solver.ion_rate_option = "amjuel"
+    solver.recomb_rate_option = recomb_rate
+    solver.jh = MockJH()
+    solver.debrief = 0
+    solver.prompt = "test"
+    solver.nx = 2
+    solver.mesh = type("Mesh", (), {"ne": mesh_ne, "Te": mesh_te})()
+    solver.vth = 2.0
+    solver.Internal = Kinetic_H_Internal()
+
+    solver._init_sigv()
+
+    assert calls == ["ionization_amjuel", f"recombination_{recombination_name}"]
+    np.testing.assert_array_equal(solver.Internal.sigv[:, 1], [9.0, 9.0])
+    np.testing.assert_array_equal(solver.Internal.sigv[:, 2], coefficient)
+    np.testing.assert_array_equal(solver.Internal.Rec, mesh_ne * coefficient / 2.0)
+    if recomb_rate == "amjuel":
+        np.testing.assert_array_equal(amjuel_inputs["ne"], mesh_ne)
+        np.testing.assert_array_equal(amjuel_inputs["te"], mesh_te)
+
+
+def test_invalid_explicit_recombination_selection_is_rejected(monkeypatch):
+    monkeypatch.setattr(
+        kinetic_h_module,
+        "sigmav_ion_h0",
+        lambda te: np.ones(te.shape),
+    )
+    solver = KineticH.__new__(KineticH)
+    solver.ion_rate_option = "janev"
+    solver.recomb_rate_option = "unsupported"
+    solver.debrief = 0
+    solver.prompt = "test"
+    solver.nx = 1
+    solver.mesh = type("Mesh", (), {"ne": np.array([1.0e18]), "Te": np.array([10.0])})()
+    solver.vth = 2.0
+    solver.Internal = Kinetic_H_Internal()
+
+    with pytest.raises(ValueError, match="Invalid recombination rate option"):
+        solver._init_sigv()
 
 
 def test_collrad_mesh_dispatch_matches_refined_estimator(monkeypatch):

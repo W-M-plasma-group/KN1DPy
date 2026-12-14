@@ -16,6 +16,7 @@ from .kinetic_mesh import KineticMesh
 from .make_dvr_dvx import VSpace_Differentials
 from .rates.adas.adas_ionisation import acd_adas, scd_adas
 from .rates.amjuel.sigmav_ion_h0 import sigmav_ion_h0_amjuel
+from .rates.amjuel.sigmav_rec_h1s import sigmav_rec_h1s_amjuel
 from .rates.collrad.collrad_sigmav_ion_h0 import collrad_sigmav_ion_h0
 from .rates.janev.sigma_cx_h0 import sigma_cx_h0
 from .rates.janev.sigma_el_h_h import sigma_el_h_h
@@ -25,7 +26,7 @@ from .rates.janev.sigmav_cx_h0 import sigmav_cx_h0
 from .rates.janev.sigmav_ion_h0 import sigmav_ion_h0
 from .rates.janev.sigmav_rec_h1s import sigmav_rec_h1s
 from .rates.johnson_hinnov.johnson_hinnov import Johnson_Hinnov
-from .utils import KHCollisions, KHConfig, sval
+from .utils import KHCollisions, KHConfig, VALID_RECOMB_RATE_OPTIONS, sval
 
 
 @dataclass
@@ -169,6 +170,15 @@ class KineticH:
         self.COLLISIONS = coll_config if isinstance(coll_config, KHCollisions) else KHCollisions()
         self.original_H2_H_EL = self.COLLISIONS.H2_H_EL
         self.ion_rate_option = config.ion_rate if isinstance(config, KHConfig) else 'adas'
+        self.recomb_rate_option = config.recomb_rate if isinstance(config, KHConfig) else None
+        if (
+            self.recomb_rate_option is not None
+            and self.recomb_rate_option not in VALID_RECOMB_RATE_OPTIONS
+        ):
+            raise ValueError(
+                f"Invalid recombination rate option {self.recomb_rate_option!r}; "
+                f"expected one of {', '.join(VALID_RECOMB_RATE_OPTIONS)}."
+            )
 
         # Small numerical tolerances to avoid divide-by-zero in velocity grid
         # spacing and wall pressure calculations respectively.
@@ -240,7 +250,9 @@ class KineticH:
 
         # Setup Johnson-Hinov
         self.jh = jh
-        if (jh is None) and (self.ion_rate_option == "jh"):
+        if (jh is None) and (
+            self.ion_rate_option == "jh" or self.recomb_rate_option == "jh"
+        ):
             self.jh = Johnson_Hinnov()
 
 
@@ -966,15 +978,30 @@ class KineticH:
         else:
             self.Internal.sigv[:,1] = sigmav_ion_h0(self.mesh.Te) # from Janev et al., up to 20keV
 
-        # Reaction R2:  e + H(+) -> H(1s) + hv  (radiative recombination)
-        if self.ion_rate_option == "jh":
+        # Reaction R2: effective electron-ion recombination to H(1s)
+        recomb_rate_option = getattr(self, "recomb_rate_option", None)
+        if recomb_rate_option is None:
+            recomb_rate_option = (
+                self.ion_rate_option
+                if self.ion_rate_option in ("jh", "adas")
+                else "janev"
+            )
+
+        if recomb_rate_option == "jh":
             self.Internal.sigv[:,2] = self.jh.jhalpha_coef(self.mesh.ne, self.mesh.Te, no_null=True)
-        elif self.ion_rate_option == "adas":
+        elif recomb_rate_option == "adas":
             self.Internal.sigv[:,2] = acd_adas(self.mesh.ne, self.mesh.Te) # ADAS ACD, density-dependent
-        elif self.ion_rate_option == "amjuel":
+        elif recomb_rate_option == "amjuel":
+            self.Internal.sigv[:,2] = sigmav_rec_h1s_amjuel(
+                self.mesh.ne, self.mesh.Te
+            )
+        elif recomb_rate_option == "janev":
             self.Internal.sigv[:,2] = sigmav_rec_h1s(self.mesh.Te)
         else:
-            self.Internal.sigv[:,2] = sigmav_rec_h1s(self.mesh.Te)
+            raise ValueError(
+                f"Invalid recombination rate option {recomb_rate_option!r}; "
+                f"expected one of {', '.join(VALID_RECOMB_RATE_OPTIONS)}."
+            )
 
         # H ionization rate (normalized by vth) = reaction 1
         self.Internal.alpha_ion = (self.mesh.ne*self.Internal.sigv[:,1]) / self.vth

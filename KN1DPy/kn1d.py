@@ -21,6 +21,7 @@ from .utils import (
     get_config,
     interp_1d,
     sval,
+    VALID_RECOMB_RATE_OPTIONS,
 )
 
 
@@ -158,6 +159,7 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
     valid_ion_rates = ['collrad', 'jh', 'janev', 'adas', 'amjuel']
     cfg_h, coll_h, cfg_h2, coll_h2 = convert_config_dict_to_dataclasses(config) if isinstance(config, dict) else convert_config_file_to_dataclasses(config_path or './config.toml')
     ion_rate_option = cfg_h.ion_rate
+    recomb_rate_option = cfg_h.recomb_rate
     mesh_size_h2 = cfg_h2.mesh_size
     mesh_size_h = cfg_h.mesh_size
     grid_fctr_h2 = cfg_h2.grid_fctr
@@ -167,6 +169,15 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
     nv_h2 = mesh_size_h2
     if ion_rate_option not in valid_ion_rates:
         raise Exception(prompt+"Invalid Ionization Rate Option used: '"+ion_rate_option+"', check config.toml")
+    if (
+        recomb_rate_option is not None
+        and recomb_rate_option not in VALID_RECOMB_RATE_OPTIONS
+    ):
+        raise ValueError(
+            prompt
+            + f"Invalid recombination rate option {recomb_rate_option!r}; "
+            + f"expected one of {', '.join(VALID_RECOMB_RATE_OPTIONS)}."
+        )
 
 
     # --- Generate Meshes ---
