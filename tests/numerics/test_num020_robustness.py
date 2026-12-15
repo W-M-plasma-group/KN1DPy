@@ -5,6 +5,7 @@ import pytest
 
 from KN1DPy.kinetic_h import KineticH
 from KN1DPy.kinetic_h2 import KineticH2
+from scripts.num020_certified_projection import certified_face_projection, exact_hull, residual_metrics
 from scripts.num020_feasibility_audit import moment_bounds
 from scripts.num020_projection_study import project_positive
 from scripts.num020_shifted_experiment import RemapProjectionExperiment, ShiftedProjectionExperiment
@@ -96,6 +97,66 @@ def test_positive_projection_reports_roundoff_boundary_ambiguity():
     status, result, _ = project_positive(weights, vr, vx, 0.0, np.nextafter(low, -np.inf))
     assert status == "boundary_indeterminate"
     assert result is None
+
+
+@pytest.mark.parametrize("gap", [0.0, 1e-14, 1e-12, 1.0])
+def test_certified_projection_preserves_moments_and_satisfies_kkt(gap):
+    vr = np.array([0.25, 0.5, 1.0])
+    vx = np.array([-1.0, -0.5, -0.25, 0.25, 0.5, 1.0])
+    rng = np.random.default_rng(42)
+    before = rng.random(vr.size * vx.size)
+    before /= before.sum()
+    u = 0.1
+    low, high = exact_hull(vr, vx, u)
+    energy_target = float(low + gap * (high - low))
+    status, result = certified_face_projection(before, vr, vx, u, energy_target)
+    assert status == "certified_optimal"
+    velocity = np.broadcast_to(vx, (vr.size, vx.size)).ravel()
+    energy = (vr[:, None]**2 + vx**2).ravel()
+    residual, tolerance = residual_metrics(result, velocity, energy, u, energy_target)
+    assert result.min() >= 0
+    assert np.all(np.abs(residual) <= tolerance)
+    if 0 < gap < 1:
+        support = np.flatnonzero(result)
+        a = np.vstack((np.ones(result.size), velocity, energy))
+        dual = np.linalg.solve(a[:, support].T, result[support] - before[support])
+        assert np.max((before + a.T @ dual)[result == 0]) < 1e-12
+
+
+def test_certified_projection_separates_infeasibility_and_unsupported_face():
+    vr = np.array([0.25, 0.5, 1.0])
+    vx = np.array([-1.0, -0.5, -0.25, 0.25, 0.5, 1.0])
+    before = np.random.default_rng(42).random(vr.size * vx.size)
+    before /= before.sum()
+    low, high = exact_hull(vr, vx, 0.1)
+    status, result = certified_face_projection(
+        before, vr, vx, 0.1, np.nextafter(float(low), -np.inf))
+    assert status == "energy_outside_hull" and result is None
+    status, result = certified_face_projection(before, vr, vx, 0.1, float((low + high) / 2))
+    assert status.startswith("uncertified") and result is None
+
+
+def test_certified_projection_handles_more_than_three_active_nodes():
+    vr = np.array([0.25, 0.5, 0.75, 0.99, 1.0])
+    vx = np.array([-1.0, -0.99, -0.5, 0.5, 0.99, 1.0])
+    before = np.random.default_rng(0).random(vr.size * vx.size)
+    before /= before.sum()
+    u = 0.1
+    low, high = exact_hull(vr, vx, u)
+    target = float(high - 1e-4 * (high - low))
+    status, result = certified_face_projection(before, vr, vx, u, target)
+    assert status == "certified_optimal"
+    support = np.flatnonzero(result)
+    assert support.size > 3
+    velocity = np.broadcast_to(vx, (vr.size, vx.size)).ravel()
+    energy = (vr[:, None]**2 + vx**2).ravel()
+    residual, tolerance = residual_metrics(result, velocity, energy, u, target)
+    assert np.all(np.abs(residual) <= tolerance) and result.min() >= 0
+    a = np.vstack((np.ones(result.size), velocity, energy))
+    dual, *_ = np.linalg.lstsq(a[:, support].T, result[support] - before[support], rcond=None)
+    np.testing.assert_allclose(a[:, support].T @ dual, result[support] - before[support],
+                               atol=1e-12, rtol=0)
+    assert np.max((before + a.T @ dual)[result == 0]) < 1e-12
 
 
 def test_shifted_diagnostic_records_small_negatives_and_preserves_noop(tmp_path):
