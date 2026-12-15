@@ -16,6 +16,7 @@ from .kinetic_mesh import KineticMesh
 from .make_dvr_dvx import VSpace_Differentials
 from .rates.adas.adas_ionisation import acd_adas, scd_adas
 from .rates.collrad.collrad_sigmav_ion_h0 import collrad_sigmav_ion_h0
+from .rates.degas2.degas2_rates import degas2_cx, degas2_elastic_p_h, degas2_ionize
 from .rates.janev.sigma_cx_h0 import sigma_cx_h0
 from .rates.janev.sigma_el_h_h import sigma_el_h_h
 from .rates.janev.sigma_el_h_hh import sigma_el_h_hh
@@ -168,6 +169,8 @@ class KineticH:
         self.COLLISIONS = coll_config if isinstance(coll_config, KHCollisions) else KHCollisions()
         self.original_H2_H_EL = self.COLLISIONS.H2_H_EL
         self.ion_rate_option = config.ion_rate if isinstance(config, KHConfig) else 'adas'
+        self.cx_rate_option = config.cx_rate if isinstance(config, KHConfig) else 'janev'
+        self.elastic_rate_option = config.elastic_rate if isinstance(config, KHConfig) else 'janev'
 
         # Small numerical tolerances to avoid divide-by-zero in velocity grid
         # spacing and wall pressure calculations respectively.
@@ -960,6 +963,8 @@ class KineticH:
             self.Internal.sigv[:,1] = self.jh.jhs_coef(self.mesh.ne, self.mesh.Te, no_null=True) # Johnson-Hinnov, limited Te range
         elif self.ion_rate_option == "adas":
             self.Internal.sigv[:,1] = scd_adas(self.mesh.ne, self.mesh.Te) # ADAS SCD, density-dependent
+        elif self.ion_rate_option == "degas2":
+            self.Internal.sigv[:,1] = degas2_ionize(self.mesh.ne, self.mesh.Te) # DEGAS2 hionize5, density-dependent
         else:
             self.Internal.sigv[:,1] = sigmav_ion_h0(self.mesh.Te) # from Janev et al., up to 20keV
 
@@ -1098,8 +1103,9 @@ class KineticH:
         self._debrief_msg('Computing SIG_H_P', 1)
 
         # Compute sigma_H_P * v_v at all possible relative velocities
+        elastic_fn = degas2_elastic_p_h if self.elastic_rate_option == "degas2" else sigma_el_p_h
         _Sig = np.zeros((self.nvr*self.nvx*self.nvr*self.nvx,self.ntheta))
-        _Sig[:] = (self.Internal.v_v*sigma_el_p_h(self.Internal.v_v2*(0.5*CONST.H_MASS*(self.vth**2)/CONST.Q))).reshape(_Sig.shape, order='F')
+        _Sig[:] = (self.Internal.v_v*elastic_fn(self.Internal.v_v2*(0.5*CONST.H_MASS*(self.vth**2)/CONST.Q))).reshape(_Sig.shape, order='F')
 
         # Set SIG_H_P = vr' x vx_vx x Integral{v_v*sigma_H_P} over theta=0,
         #   2pi times differential velocity space element Vr'2pidVr'*dVx'
@@ -1209,10 +1215,17 @@ class KineticH:
         self._debrief_msg('Computing Alpha_CX', 1)
 
         if self.COLLISIONS.SIMPLE_CX:
-            # Option (B): Use maxwellian weighted <sigma v>
+            # Option (B): Use maxwellian weighted <sigma v>. cx_rate_option picks the rate source
+            # ('janev', default, or 'degas2'); Option (A) below still uses the Janev-derived SIG_CX
+            # kernel regardless, since only a rate coefficient (not a raw cross section usable to
+            # build that kernel) was exported from DEGAS2.
+            if self.cx_rate_option == "degas2":
+                cx_rate_fn = degas2_cx
+            else:
+                cx_rate_fn = sigmav_cx_h0
 
             # Charge Exchange sink rate
-            self.Internal.Alpha_CX = sigmav_cx_h0(self.Internal.Ti_mu, self.Internal.ErelH_P) / self.vth
+            self.Internal.Alpha_CX = cx_rate_fn(self.Internal.Ti_mu, self.Internal.ErelH_P) / self.vth
             for k in range(self.nx):
                 self.Internal.Alpha_CX[:,:,k] = self.Internal.Alpha_CX[:,:,k]*self.Internal.ni[k]
 

@@ -19,6 +19,9 @@ class KHConfig:
     mesh_size: int = 10
     grid_fctr: float = 0.3
     ion_rate: str = 'adas'
+    cx_rate: str = 'janev'
+    h2_rate: str = 'janev'
+    elastic_rate: str = 'janev'
     extra_energy_bins_eV: NDArray = field(default_factory=lambda: np.array([]))
     ci_test: bool = False
     alpha_cx_test: bool = False
@@ -133,6 +136,9 @@ def convert_config_dict_to_dataclasses(config: dict[str, Any] | None = None) -> 
         kh_cfg_dict.get('mesh_size', 10),
         kh_cfg_dict.get('grid_fctr', 0.3),
         kh_cfg_dict.get('ion_rate', 'adas'),
+        kh_cfg_dict.get('cx_rate', 'janev'),
+        kh_cfg_dict.get('h2_rate', 'janev'),
+        kh_cfg_dict.get('elastic_rate', 'janev'),
         np.atleast_1d(kh_cfg_dict.get('extra_energy_bins_eV', [])),
         kh_cfg_dict.get('ci_test', False),
         kh_cfg_dict.get('alpha_cx_test', False),
@@ -148,6 +154,9 @@ def convert_config_dict_to_dataclasses(config: dict[str, Any] | None = None) -> 
         kh2_cfg_dict.get('mesh_size', 10),
         kh2_cfg_dict.get('grid_fctr', 0.3),
         kh2_cfg_dict.get('ion_rate', 'adas'),
+        kh2_cfg_dict.get('cx_rate', 'janev'),
+        kh2_cfg_dict.get('h2_rate', 'janev'),
+        kh2_cfg_dict.get('elastic_rate', 'janev'),
         np.atleast_1d(kh2_cfg_dict.get('extra_energy_bins_eV', [])),
         kh2_cfg_dict.get('ci_test', False),
         kh2_cfg_dict.get('alpha_cx_test', False),

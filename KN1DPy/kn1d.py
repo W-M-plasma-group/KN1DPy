@@ -160,9 +160,20 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
 
     # --- Validate Config Options ---
 
-    valid_ion_rates = ['collrad', 'jh', 'janev', 'adas']
+    valid_ion_rates = ['collrad', 'jh', 'janev', 'adas', 'degas2']
+    valid_cx_rates = ['janev', 'degas2']
+    valid_h2_rates = ['janev', 'degas2']
+    valid_elastic_rates = ['janev', 'degas2']
     cfg_h, coll_h, cfg_h2, coll_h2 = convert_config_dict_to_dataclasses(config) if isinstance(config, dict) else convert_config_file_to_dataclasses(config_path or './config.toml')
     ion_rate_option = cfg_h.ion_rate
+    if cfg_h.cx_rate not in valid_cx_rates:
+        raise Exception(prompt+"Invalid Charge Exchange Rate Option used: '"+cfg_h.cx_rate+"', check config.toml")
+    if cfg_h2.h2_rate not in valid_h2_rates:
+        raise Exception(prompt+"Invalid H2 Dissociation Rate Option used: '"+cfg_h2.h2_rate+"', check config.toml")
+    if cfg_h.elastic_rate not in valid_elastic_rates:
+        raise Exception(prompt+"Invalid Elastic Rate Option used: '"+cfg_h.elastic_rate+"', check config.toml")
+    if cfg_h2.elastic_rate not in valid_elastic_rates:
+        raise Exception(prompt+"Invalid Elastic Rate Option used: '"+cfg_h2.elastic_rate+"', check config.toml")
     mesh_size_h2 = cfg_h2.mesh_size
     mesh_size_h = cfg_h.mesh_size
     grid_fctr_h2 = cfg_h2.grid_fctr
