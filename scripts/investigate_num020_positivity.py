@@ -232,9 +232,13 @@ def main():
     parser.add_argument("--feasibility-audit", action="store_true")
     parser.add_argument("--transport-audit", action="store_true")
     parser.add_argument("--shifted-projection-experiment", action="store_true")
+    parser.add_argument("--remap-projection-experiment", action="store_true")
+    parser.add_argument("--remap-project-small", action="store_true")
     parser.add_argument("--compute-errors", action="store_true")
     parser.add_argument("--no-trace", action="store_true")
     args = parser.parse_args()
+    if args.remap_project_small and not args.remap_projection_experiment:
+        parser.error("--remap-project-small requires --remap-projection-experiment")
     source = args.source_root.resolve()
     sys.path.insert(0, str(source))
     kn1d = importlib.import_module("KN1DPy.kn1d")
@@ -373,6 +377,14 @@ def main():
         from num020_shifted_experiment import ShiftedProjectionExperiment
         projection = ShiftedProjectionExperiment(args.output / "shifted_projection.json")
         projection.install(shifted)
+    remap_projection = None
+    if args.remap_projection_experiment:
+        if args.feasibility_audit or not args.no_trace:
+            raise ValueError("Remap projection requires --no-trace and no feasibility audit")
+        from num020_shifted_experiment import RemapProjectionExperiment
+        remap_projection = RemapProjectionExperiment(
+            args.output / "remap_projection.json", project_small=args.remap_project_small)
+        remap_projection.install(interp)
     metadata = {
         "checkpoint": args.checkpoint, "source_root": str(source),
         "source_sha256": {name: hashlib.sha256((source / "KN1DPy" / name).read_bytes()).hexdigest()
@@ -386,6 +398,8 @@ def main():
         "feasibility_audit": args.feasibility_audit,
         "transport_audit": args.transport_audit,
         "shifted_projection_experiment": args.shifted_projection_experiment,
+        "remap_projection_experiment": args.remap_projection_experiment,
+        "remap_project_small": args.remap_project_small,
         "trace": not args.no_trace,
         "thread_environment": {key: os.environ.get(key) for key in
                                ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")},
@@ -471,6 +485,8 @@ def main():
             transport.save()
         if projection is not None:
             projection.save()
+        if remap_projection is not None:
+            remap_projection.save()
 
 
 if __name__ == "__main__":

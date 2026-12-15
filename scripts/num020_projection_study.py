@@ -11,14 +11,22 @@ from scipy.optimize import least_squares, minimize
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.num020_compensation_prototype import evaluate
-from scripts.num020_feasibility_audit import feasible
+from scripts.num020_feasibility_audit import moment_bounds
 
 
 def project_positive(p0, vr, vx, u, e):
     """Project onto the nonnegative moment polytope via its three-variable dual."""
     if not np.all(np.isfinite(p0)):
         raise ValueError("Nonfinite input distribution")
-    if not feasible(vr, vx, u, e):
+    bounds = moment_bounds(vr, vx, u)
+    if bounds is None or not np.isfinite(e):
+        return "infeasible", None, float("nan")
+    low, high = bounds
+    if e < low or e > high:
+        nearest = low if e < low else high
+        tolerance = 64 * np.finfo(float).eps * max(abs(e), abs(nearest), np.finfo(float).tiny)
+        if abs(e - nearest) <= tolerance:
+            return "boundary_indeterminate", None, float("nan")
         return "infeasible", None, float("nan")
     velocity = np.broadcast_to(vx, (vr.size, vx.size)).ravel()
     energy = (vr[:, None]**2 + vx**2).ravel()
@@ -52,12 +60,17 @@ def project_positive(p0, vr, vx, u, e):
     def check(fit):
         p = np.maximum(values(fit.x), 0.0)
         err = np.array([p.sum() - 1, p @ velocity - u, p @ energy - e])
-        return p, err
+        bounds = 512 * np.finfo(float).eps * np.array([
+            max(1.0, np.sum(np.abs(p))),
+            max(1.0, abs(u), np.sum(np.abs(p * velocity))),
+            max(1.0, abs(e), np.sum(np.abs(p * energy))),
+        ])
+        return p, err, bounds
 
     fit = polish(np.zeros(3))
-    p, err = check(fit)
+    p, err, error_bounds = check(fit)
     status = "optimal"
-    if not fit.success or np.max(np.abs(err)) > 1e-9:
+    if not fit.success or np.any(np.abs(err) > error_bounds):
         def objective(lagrange):
             candidate = np.maximum(values(lagrange), 0.0)
             return 0.5 * (candidate @ candidate) - b @ lagrange, residual(lagrange)
@@ -65,10 +78,10 @@ def project_positive(p0, vr, vx, u, e):
         initial = minimize(objective, np.zeros(3), jac=True, method="BFGS",
                            options={"gtol": 1e-13, "maxiter": 5000})
         fit = polish(initial.x)
-        p, err = check(fit)
+        p, err, error_bounds = check(fit)
         status = "optimal_bfgs_polish"
     condition = float(np.linalg.cond(jacobian(fit.x)))
-    if not fit.success or np.max(np.abs(err)) > 1e-9:
+    if not fit.success or np.any(np.abs(err) > error_bounds):
         return "nonconverged", None, condition
     return status, p, condition
 

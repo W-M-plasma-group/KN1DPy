@@ -5,8 +5,9 @@ import pytest
 
 from KN1DPy.kinetic_h import KineticH
 from KN1DPy.kinetic_h2 import KineticH2
+from scripts.num020_feasibility_audit import moment_bounds
 from scripts.num020_projection_study import project_positive
-from scripts.num020_shifted_experiment import ShiftedProjectionExperiment
+from scripts.num020_shifted_experiment import RemapProjectionExperiment, ShiftedProjectionExperiment
 from scripts.num020_transport_audit import transport_metrics
 from scripts.num020_transport_comparison import slab
 
@@ -75,6 +76,103 @@ def test_positive_projection_preserves_feasible_moments_and_detects_infeasible()
     status, output, _ = project_positive(signed, vr, vx, 0.0, 0.1)
     assert status == "infeasible"
     assert output is None
+
+
+def test_positive_projection_reports_targets_just_below_the_moment_hull():
+    vr = np.array([0.3, 0.8])
+    vx = np.array([-0.8, -0.3, 0.3, 0.8])
+    weights = np.full(vr.size * vx.size, 1 / (vr.size * vx.size))
+    minimum_energy = vr[0]**2 + vx[1]**2
+    status, result, _ = project_positive(weights, vr, vx, 0.0, minimum_energy - 1e-11)
+    assert status == "infeasible"
+    assert result is None
+
+
+def test_positive_projection_reports_roundoff_boundary_ambiguity():
+    vr = np.array([0.3, 0.8])
+    vx = np.array([-0.8, -0.3, 0.3, 0.8])
+    weights = np.full(vr.size * vx.size, 1 / (vr.size * vx.size))
+    low, _ = moment_bounds(vr, vx, 0.0)
+    status, result, _ = project_positive(weights, vr, vx, 0.0, np.nextafter(low, -np.inf))
+    assert status == "boundary_indeterminate"
+    assert result is None
+
+
+def test_shifted_diagnostic_records_small_negatives_and_preserves_noop(tmp_path):
+    positive = np.array([[0.5, 0.5], [0.0, 0.0]])
+    small_negative = positive.copy()
+    small_negative[1, 0] = -1e-14
+    results = iter([(small_negative, 1.0), (small_negative, 1.0)])
+    module = SimpleNamespace(compensate_distribution=lambda *args, **kwargs: next(results))
+    experiment = ShiftedProjectionExperiment(tmp_path / "stats.json")
+    experiment.install(module)
+    vdiff = SimpleNamespace(volume=np.ones((2, 2)))
+    vr, vx = np.array([0.3, 0.8]), np.array([-0.3, 0.3])
+
+    def create(f):
+        k = 7
+        return module.compensate_distribution(f, vdiff, vr, vx, 1.0, 0.0, 1.0)
+
+    first, _ = create(positive)
+    second, _ = create(small_negative)
+    experiment.save()
+    assert first is small_negative and second is small_negative
+    assert experiment.stats["roundoff_negative_unmodified"] == 1
+    assert experiment.stats["negative_noop"] == 1
+    assert experiment.small_negatives[0]["spatial_index"] == 7
+    assert experiment.small_negatives[0]["negative_particle_weight"] == pytest.approx(1e-14)
+    assert (tmp_path / "small_negative_slices.csv").is_file()
+    assert (tmp_path / "worst_small_negative.npz").is_file()
+
+
+def test_remap_projection_experiment_preserves_feasible_target(tmp_path):
+    vr = np.array([0.3, 0.8])
+    vx = np.array([-0.8, -0.3, 0.3, 0.8])
+    before = np.full((vr.size, vx.size), 1 / (vr.size * vx.size))
+    signed = before.copy()
+    signed[0, 0] = -0.05
+    module = SimpleNamespace(compensate_distribution=lambda *args, **kwargs: (signed, 0.5))
+    experiment = RemapProjectionExperiment(tmp_path / "stats.json")
+    experiment.install(module)
+    target_energy = 0.6
+    output, scale = module.compensate_distribution(
+        before, SimpleNamespace(volume=np.ones_like(before)), vr, vx, 1.0, 0.1, target_energy)
+    assert scale == 1
+    assert output.min() >= 0
+    np.testing.assert_allclose([output.sum(), np.sum(output * vx),
+                                np.sum(output * (vr[:, None]**2 + vx**2))],
+                               [1, 0.1, target_energy], rtol=0, atol=1e-12)
+    assert experiment.stats["projected"] == 1
+
+
+def test_remap_projection_experiment_rejects_infeasible_target(tmp_path):
+    vr = np.array([0.3, 0.8])
+    vx = np.array([-0.8, -0.3, 0.3, 0.8])
+    before = np.full((vr.size, vx.size), 1 / (vr.size * vx.size))
+    signed = before.copy()
+    signed[0, 0] = -0.05
+    module = SimpleNamespace(compensate_distribution=lambda *args, **kwargs: (signed, 0.5))
+    experiment = RemapProjectionExperiment(tmp_path / "stats.json")
+    experiment.install(module)
+    with pytest.raises(RuntimeError, match="target infeasible"):
+        module.compensate_distribution(
+            before, SimpleNamespace(volume=np.ones_like(before)), vr, vx, 1.0, 0.0, 0.1)
+    assert experiment.stats["failure"] == "infeasible"
+
+
+def test_remap_projection_can_experimentally_include_small_negatives(tmp_path):
+    vr = np.array([0.3, 0.8])
+    vx = np.array([-0.8, -0.3, 0.3, 0.8])
+    before = np.full((vr.size, vx.size), 1 / (vr.size * vx.size))
+    signed = before.copy()
+    signed[0, 0] = -1e-14
+    module = SimpleNamespace(compensate_distribution=lambda *args, **kwargs: (signed, 0.5))
+    experiment = RemapProjectionExperiment(tmp_path / "stats.json", project_small=True)
+    experiment.install(module)
+    output, scale = module.compensate_distribution(
+        before, SimpleNamespace(volume=np.ones_like(before)), vr, vx, 1.0, 0.1, 0.6)
+    assert scale == 1 and output.min() >= 0
+    assert experiment.stats["small_negative_projected"] == 1
 
 
 def test_shifted_experiment_leaves_existing_roundoff_noop_unchanged(tmp_path):
