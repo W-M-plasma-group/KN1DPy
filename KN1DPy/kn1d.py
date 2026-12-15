@@ -67,7 +67,7 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
          config = None,
          config_path = None,
          return_gen0 = False, return_all_generations = False,
-         return_fH_gen0 = False) -> dict:
+         return_fH_gen0 = False, ni = None) -> dict:
     '''
     Computes the molecular and atomic neutral profiles for inputted profiles
     of Ti(x), Te(x), n(x), and molecular neutral pressure, GaugeH2, at the boundary using
@@ -97,7 +97,11 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
         Te : ndarray(nx)
             Electron temperature profile (eV)
         n : ndarray(nx)
-            Density profile (m^-3)
+            Electron density profile (m^-3)
+        ni : ndarray(nx), optional
+            Ion density profile (m^-3). Only used for CX/elastic-collision and H(+)<->H2(+) thermalization
+            terms, where the true ion density (rather than ne) is physically correct. Defaults to n (ni=ne)
+            if not supplied, matching previous behaviour.
         vxi	: ndarray(nx)
             Plasma velocity profile [negative is towards 'wall' (m s^-1)]
         LC : ndarray(nx)
@@ -193,7 +197,7 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
     if GaugeH2 > 15.0:
         fctr_h2 = fctr_h2 * 15 / GaugeH2
 
-    kh2_mesh = KineticMesh('h2', mu, x, Ti, Te, n, PipeDia, E0 = Eneut, nv = nv_h2, fctr = fctr_h2)
+    kh2_mesh = KineticMesh('h2', mu, x, Ti, Te, n, PipeDia, E0 = Eneut, nv = nv_h2, fctr = fctr_h2, ni = ni)
 
     # Determine optimized vr, vx grid for kinetic_h (atoms, A)
     E0_h = np.unique(extra_bins_h) if len(extra_bins_h) > 0 else np.array([0.0])
@@ -205,7 +209,7 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
     jh = Johnson_Hinnov()
 
     nv_h = mesh_size_h
-    kh_mesh = KineticMesh('h', mu, x, Ti, Te, n, PipeDia, jh=jh, E0=E0_h, nv=nv_h, fctr=fctr_h, ion_rate=ion_rate_option)
+    kh_mesh = KineticMesh('h', mu, x, Ti, Te, n, PipeDia, jh=jh, E0=E0_h, nv=nv_h, fctr=fctr_h, ion_rate=ion_rate_option, ni=ni)
 
 
     # --- Initialize variables ---

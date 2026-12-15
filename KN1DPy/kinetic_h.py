@@ -1187,10 +1187,10 @@ class KineticH:
 
         self._debrief_msg('Computing ni profile', 1)
 
-        self.Internal.ni = self.mesh.ne
+        self.Internal.ni = self.mesh.ni
         if self.ni_correct:
-            self.Internal.ni = self.mesh.ne - nHP
-        self.Internal.ni = np.maximum(self.Internal.ni, 0.01*self.mesh.ne)
+            self.Internal.ni = self.mesh.ni - nHP
+        self.Internal.ni = np.maximum(self.Internal.ni, 0.01*self.mesh.ni)
 
 
     def _compute_sn(self, fSH):

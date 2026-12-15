@@ -55,12 +55,15 @@ class KineticMesh:
             nv          : int      = 10,
             fctr        : float    = 0.3,
             ion_rate    : str      = 'adas',
+            ni          : NDArray | None = None,
         ):
 
         print("generating kinetic_" + mesh_type + "_mesh")
 
         if E0 is None:
             E0 = np.array([0.0])
+        if ni is None:
+            ni = n  # default: assume ni = ne (previous behaviour) if the true ion density isn't supplied
 
         #Get mesh size from config file (should be passed as inputs!)
         #cfg = get_config(config_path) if isinstance(config_path, str) else {}
@@ -110,6 +113,7 @@ class KineticMesh:
         Tifine = interp_1d(x, Ti, xfine, fill_value="extrapolate")
         Tefine = interp_1d(x, Te, xfine, fill_value="extrapolate")
         nfine = interp_1d(x, n, xfine, fill_value="extrapolate")
+        nifine = interp_1d(x, ni, xfine, fill_value="extrapolate")
         PipeDiafine = interp_1d(x, PipeDia, xfine, fill_value="extrapolate")
 
 
@@ -168,6 +172,7 @@ class KineticMesh:
         TiH = interp_1d(xfine, Tifine, xH, fill_value="extrapolate")
         TeH = interp_1d(xfine, Tefine, xH, fill_value="extrapolate")
         neH = interp_1d(xfine, nfine, xH, fill_value="extrapolate")
+        niH = interp_1d(xfine, nifine, xH, fill_value="extrapolate")
         PipeDiaH = interp_1d(xfine, PipeDiafine, xH, fill_value="extrapolate")
 
         vx, vr, Tnorm = self.create_vr_vx_mesh(nv, TiH, E0=E0)
@@ -178,6 +183,7 @@ class KineticMesh:
         self.Ti : NDArray = TiH
         self.Te : NDArray = TeH
         self.ne : NDArray = neH
+        self.ni : NDArray = niH
         self.PipeDia : NDArray = PipeDiaH
         self.vx : NDArray = vx
         self.vr : NDArray = vr

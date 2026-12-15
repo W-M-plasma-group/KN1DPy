@@ -628,8 +628,8 @@ class KineticH2:
         # Compute NuDis - Dissociation frequency
         NuDis = self.mesh.ne*np.sum(self.Internal.sigv[:,7:11], 1)
 
-        # Compute NuE (assume np=ne) - Energy equilibration frequency H(+) <-> H2(+)
-        NuE = (7.7e-7*self.mesh.ne*1.0e-6)/(np.sqrt(self.mu)*(self.mesh.Ti**1.5))
+        # Compute NuE - Energy equilibration frequency H(+) <-> H2(+)
+        NuE = (7.7e-7*self.mesh.ni*1.0e-6)/(np.sqrt(self.mu)*(self.mesh.Ti**1.5))
 
         # Compute H2(+) density profile
         nHP = (nH2*self.mesh.ne*self.Internal.sigv[:,1])/(NuDis + self.NuLoss)
@@ -1644,9 +1644,9 @@ class KineticH2:
 
         self._debrief_msg('Computing Alpha_H2_P', 1)
 
-        ni = self.mesh.ne
+        ni = self.mesh.ni
         if self.ni_correct:
-            ni = np.maximum((self.mesh.ne-nHP), 0)
+            ni = np.maximum((self.mesh.ni-nHP), 0)
 
         self.Internal.Alpha_H2_P = np.zeros((self.nvr, self.nvx, self.nx))
         for k in range(0, self.nx):
