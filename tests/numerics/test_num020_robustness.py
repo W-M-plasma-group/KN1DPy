@@ -33,7 +33,7 @@ def test_combined_positive_losses_can_cross_trapezoid_positivity_limit():
 
 
 @pytest.mark.parametrize("solver_class", [KineticH, KineticH2])
-def test_diagnostic_exposes_negative_direction_not_checked_by_legacy_guard(solver_class):
+def test_guard_rejects_negative_direction_violation(solver_class):
     solver = solver_class.__new__(solver_class)
     solver.mesh = SimpleNamespace(x=np.array([0.0, 1.0]), vx=np.array([-1.0, 1.0]))
     solver.nvr, solver.nvx, solver.nx = 1, 2, 2
@@ -44,7 +44,8 @@ def test_diagnostic_exposes_negative_direction_not_checked_by_legacy_guard(solve
     solver.vth = 1.0
     solver.Internal = SimpleNamespace(Sn=np.zeros((1, 2, 2)), fw_hat=np.ones((1, 2)))
     alpha = np.array([[[1.0, 3.0], [1.0, 1.0]]])
-    solver._test_grid_spacing(alpha)
+    with pytest.raises(Exception, match="x mesh spacing is too large"):
+        solver._test_grid_spacing(alpha)
     if solver_class is KineticH:
         coeffs = solver._compute_mesh_equation_coefficients(alpha)
     else:

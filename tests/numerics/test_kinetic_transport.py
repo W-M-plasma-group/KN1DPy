@@ -197,6 +197,36 @@ def test_absorption_uses_trapezoidal_attenuation_and_positivity_guard():
             run()
 
 
+@pytest.mark.parametrize("solver_name", ["H", "H2"])
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_spacing_guard_checks_upstream_loss_and_nonuniform_cells(solver_name, direction):
+    x = np.array([0.0, 0.4, 1.4])
+    solver, _, _, _ = _build_solver(solver_name, x, 0.0, 0.0)
+    loss = np.ones((VR.size, VX.size, x.size))
+    j = np.flatnonzero(VX == direction)[0]
+    upstream = 2 if direction < 0 else 1
+    loss[0, j, upstream] = 2.0
+    solver._test_grid_spacing(loss)
+    assert solver.Errors.Max_dx[1] == pytest.approx(1.0)
+    loss[0, j, upstream] = 2.01
+    with pytest.raises(Exception, match="x mesh spacing is too large"):
+        solver._test_grid_spacing(loss)
+
+
+@pytest.mark.parametrize("solver_name", ["H", "H2"])
+def test_spacing_guard_symmetric_loss_boundary_and_zero_loss(solver_name):
+    x = np.array([0.0, 0.5, 1.5])
+    solver, _, _, _ = _build_solver(solver_name, x, 0.0, 0.0)
+    loss = np.full((VR.size, VX.size, x.size), 2.0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        solver._test_grid_spacing(np.zeros_like(loss))
+        solver._test_grid_spacing(loss)
+    np.testing.assert_allclose(solver.Errors.Max_dx, [1.0, 1.0])
+    loss[:, :, :] = 2.02
+    with pytest.raises(Exception, match="x mesh spacing is too large"):
+        solver._test_grid_spacing(loss)
+
+
 def test_constant_source_and_combined_source_loss_match_analytic_transport():
     x = np.linspace(0.0, 1.0, 9)
     source_strength = 0.6

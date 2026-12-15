@@ -1638,10 +1638,11 @@ class KineticH:
         if self.debrief > 1:
             print(self.prompt+'Testing x grid spacing')
         self.Errors.Max_dx = np.full(self.nx, 1e32)
+        moving_vx = np.concatenate((self.vx_pos, self.vx_neg))
         for k in range(self.nx):
-            for j in self.vx_pos:
+            for j in moving_vx:
                 with np.errstate(divide='ignore', invalid='ignore'):
-                    local_dx = 2.0 * self.mesh.vx[j] / alpha_c[:, j, k]
+                    local_dx = 2.0 * abs(self.mesh.vx[j]) / alpha_c[:, j, k]
                     local_dx = local_dx[np.isfinite(local_dx) & (local_dx > 0)]
                     if local_dx.size > 0:
                         self.Errors.Max_dx[k] = np.minimum(self.Errors.Max_dx[k], np.min(local_dx))

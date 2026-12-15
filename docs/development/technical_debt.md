@@ -315,13 +315,13 @@ Evidence classifications:
 
 - **Date identified:** 2026-12-15
 - **Priority:** High
-- **Status:** Open; confirmed in a controlled asymmetric-loss diagnostic, not yet corrected.
+- **Status:** Resolved by the both-direction spatial positivity guard correction.
 - **Production source location:** [`kinetic_h.py`](../../KN1DPy/kinetic_h.py#L1636), [`kinetic_h2.py`](../../KN1DPy/kinetic_h2.py#L1945); corresponding original IDL checks are [`kinetic_h.pro`](../../IDL/kinetic_h.pro#L1054) and [`kinetic_h2.pro`](../../IDL/kinetic_h2.pro#L1104).
 - **Evidence:** Both guards examine only `vx_pos`, even though the total collision loss may depend on signed velocity. With a one-cell asymmetric nonnegative loss, both guards pass while the negative-velocity transport coefficient is negative. The standard and 1 eV C-Mod audits did not exhibit this violation; the synthetic counterexample does not establish an observed C-Mod regression.
 - **Potential consequences:** A negative-direction distribution can become negative from transport even with positive incoming values and sources, without triggering the intended guard.
-- **Proposed resolution:** Check the condition for both velocity signs and both cell endpoints, retain explicit failures, and verify direction-dependent loss cases, zero losses, actual coefficients, iteration behavior and regressions. Consider the manual's strict inequality versus the existing equality behavior explicitly; do not silently alter grid conventions.
-- **Verification and closure criteria:** Add an approved correction and focused failing-before/passing-after tests; verify coupled physical results, conservation, numerical stability, regression impacts and warnings. The current diagnostic tests demonstrate existing behavior only; no production correction has been made.
-- **Resolution commit:** None.
+- **Resolution:** Check every nonzero positive and negative axial velocity, using `2*abs(vx)/alpha_c` at each spatial endpoint and the minimum endpoint bound for each cell. The existing transport discretization, loss terms, explicit failure, and acceptance of equality remain unchanged; zero axial velocity remains outside the transport sweep. The IDL source only checks positive velocities and was not modified.
+- **Verification:** Asymmetric negative-direction tests failed before and pass after the change. Focused transport/robustness tests cover symmetric and asymmetric loss, both upstream directions, nonuniform spacing, zero loss and the equality boundary; full-suite results are recorded in the NUM-021 verification entry.
+- **Resolution commit:** NUM-021 guard correction checkpoint.
 
 ## ARCH Issues
 
