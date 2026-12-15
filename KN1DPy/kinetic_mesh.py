@@ -215,11 +215,12 @@ class KineticMesh:
             nv : int
                 number of elements desired in vr mesh
             Ti : ndarray
-                ion temperature profile
+                ion temperature profile in eV
             E0 : ndarray
-                energy where a velocity is desired (optional)
+                target energies in eV where velocity bins are desired (optional).
+                Positive values also contribute to grid grading and Tnorm.
             Tmax : float
-                maximum temperature, ignore Ti above this value
+                maximum value in eV; exclude profile and grid values at or above it
 
         Returns
         -------
@@ -228,7 +229,8 @@ class KineticMesh:
             vx: ndarray
                 axial velocities
             Tnorm
-                average of Ti
+                mean of the ion temperatures and positive E0 values in eV,
+                after applying Tmax
         '''
 
         if E0 is None:

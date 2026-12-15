@@ -55,9 +55,77 @@ A failing proposed-contract assertion records a gap; it does not by itself estab
 - **Analytical references:** Uniform case `nv=4`, `Ti=[2,2.2]`: `Tnorm=2.1`, `vmax=3.5`, and positive radial centers `[7/8, 7/4, 21/8, 7/2]`. Nonuniform case `nv=2`, `Ti=[1,4]`: `Tnorm=2.5`, `g=4`, `b=7/24`, and positive radial centers `[35/24, 7/2]`. For energy-bin case `Ti=[1,4]`, `E0=[1,4]`, the documented temperature mean is `2.5`; inserted centers are `[sqrt(2/5), sqrt(8/5)]`, since `v0=sqrt(E0/Tnorm)`.
 - **Verification requirements:** A2-01 uniform grid; A2-02 nonuniform grid; A2-03 finite, ordered, positive radial centers and symmetric axial centers; A2-04 correct energy-to-velocity conversion and bin insertion; A2-05 temperature normalization. Detailed malformed-input, branch-threshold, and unusual-parameter characterization is deferred unless a correctness result requires it.
 - **Test location:** [`tests/numerics/test_velocity_grid_generation.py`](../../tests/numerics/test_velocity_grid_generation.py).
-- **Results:** Focused run on 2026-12-09: **3 passed, 1 failed in 0.42 seconds**. Uniform and nonuniform formulas, valid-grid properties, and energy-bin insertion/conversion pass. A2-05 fails when energy bins are present: with `Ti=[1,4]`, `E0=[1.5,2.5]`, production returns `Tnorm=2.25`; the method documentation specifies the mean of `Ti`, `2.5`.
-- **Outstanding issues:** NUM-007 remains open for cutoff/truncation quantification. New issue NUM-015 records that positive energy bins currently affect `Tnorm`; whether this is intended is pending formal decision. ARCH-001 continues to constrain species generalization.
-- **Completion status:** Partially verified. A2-01 through A2-04 pass the focused analytical cases; A2-05 is blocked by the normalization discrepancy. A2 is not closed; do not begin A3.
+- **Results:** Focused run on 2026-12-09: **3 passed, 1 failed in 0.42 seconds**. Uniform and nonuniform formulas, valid-grid properties, and energy-bin insertion/conversion pass. A2-05 asserts a profile-only mean of `2.5` for `Ti=[1,4]`, `E0=[1.5,2.5]`; the IDL-compatible augmented mean is `2.25`. The prior docstring did not explain augmentation; the current docstring does. After the scientific assessment and restoration, the expanded focused file reports **11 passed, 1 failed**, including four explicitly isolated experimental cases and the unchanged unresolved assertion.
+- **Outstanding issues:** NUM-007 remains open for cutoff/truncation quantification. NUM-015 is an unresolved scientific-method assessment, not a confirmed translation defect. The original profile-only test remains an explicit failure until a normalization contract is adopted. NUM-020 tracks observed negative atomic distributions independently. ARCH-001 continues to constrain species generalization.
+- **Completion status:** Partially verified. A2-01 through A2-04 pass the focused analytical cases; A2-05 requires an agreed scientific normalization contract. A2 is not closed.
+
+#### NUM-015 investigation and restoration
+
+- The legacy expression is `Taug = concatenate(Ti, E0[E0 > 0])`, filtered to `Taug < Tmax` when `Tmax > 0`, followed by `Tnorm = nanmean(Taug)`. The studied alternative uses the same E0-augmented and cutoff-filtered array for min/max grading but sets `Tnorm = nanmean(Ti[Ti < Tmax])`, or `nanmean(Ti)` without a cutoff. Both insert `v0 = sqrt(E0/Tnorm)` and use `vth = sqrt(2 Q Tnorm/(mu m_H))`; consequently `0.5 mu m_H (v0 vth)**2/Q = E0`. The local [`IDL implementation`](../../IDL/create_vrvxmesh.pro#L54) uses the augmented mean.
+- [`num015_normalization_experiment.py`](../../scripts/num015_normalization_experiment.py) preserves the profile-only implementation independently of production and loads the legacy method from `938bbc0dd5ddc266ded82db8be0689e56bfa87ca`. [`assess_num015_convergence.py`](../../scripts/assess_num015_convergence.py) selects either method inside the scientific run; [`compare_num015_thermal_normalization.py`](../../scripts/compare_num015_thermal_normalization.py) likewise maps before/after to legacy/profile-only. The analysis script is [`summarize_num015_convergence.py`](../../scripts/summarize_num015_convergence.py). Repeated fixed-spatial C-Mod `nv=6` runs and the original comparison workflow reproduced all saved atomic, molecular and mesh arrays bit-for-bit for both conventions after restoration.
+- The diagnostic C-Mod study held ionization, recombination and collision flags fixed; H2 `nv=6,12,18,24` was varied with H `nv=10`. Fixed-spatial runs satisfied the `1e-5` outer criterion in 9 iterations. Neither convention showed converged physical results: the peak-scaled H2 density change between `nv=18` and `24` was 7.37% legacy / 7.08% profile, and H2 CX energy transfer changed 15.19% / 14.61%. Maximum H2 radial node speeds were 149.217 / 158.628 km/s; different finite domains and changing outer cell boundaries preclude an isolated truncation conclusion. All E0 mesh targets were recovered within `4.17e-16` relative error.
+- Final normalized global hydrogen-flux residuals were `4.17e-6`–`1.36e-5`; H2/H momentum mismatch decreased from 4.11% / 4.23% at `nv=6` to 1.31% / 1.36% at `nv=24`. H2 self-elastic particle/momentum/energy errors were at most `3.29e-15`; atomic self-elastic momentum and energy errors were approximately `3.31e-6` and `3.40e-6`. CX momentum comparisons with the configured simplified model differ by roughly 16.0–16.2% for H and 17.9–19.9% for H2; no global energy-closure result is available. Atomic negative distributions are separately tracked in NUM-020.
+- Restored full-suite result: **242 passed, 13 failed, 17 warnings** versus **234 passed, 13 failed** before NUM-015. The same 12 NUM-001 cases and original NUM-015 assertion fail; eight added cases pass. All 48 regression snapshots pass, including the 29 that changed in the experiment. No snapshot or tolerance was modified. Logs, figures, CSVs and raw outputs remain in ignored `Results/num015_normalization_assessment/` and `Results/num015_thermal_normalization/`; the retained scientific summary includes complete reproduction commands.
+
+To reproduce the fixed-spatial resolution study on Windows from the repository root, with the local legacy commit available, use a new output directory:
+
+```powershell
+$env:PYTHONPATH=(Get-Location).Path
+$env:OPENBLAS_NUM_THREADS='1'; $env:OMP_NUM_THREADS='1'; $env:MKL_NUM_THREADS='1'
+$root='Results\num015_reproduction'
+foreach ($nv in @(6,12,18,24)) {
+  foreach ($model in @('legacy','profile')) {
+    .\.venv\Scripts\python.exe scripts\assess_num015_convergence.py --convention $model --h2-nv $nv --output $root
+    if ($LASTEXITCODE -ne 0) { throw 'Adaptive run failed' }
+  }
+}
+foreach ($nv in @(6,12,18,24)) {
+  foreach ($model in @('legacy','profile')) {
+    .\.venv\Scripts\python.exe scripts\assess_num015_convergence.py --convention $model --h2-nv $nv --output "$root\fixed_tight" --fixed-spatial-reference "$root\legacy_h2nv6" --truncate 0.00001
+    if ($LASTEXITCODE -ne 0) { throw 'Fixed run failed' }
+  }
+}
+.\.venv\Scripts\python.exe scripts\summarize_num015_convergence.py --root $root --fixed-directory "$root\fixed_tight" --output-name assessment
+if ($LASTEXITCODE -ne 0) { throw 'Analysis failed' }
+```
+
+The adaptive runs use `truncate=1e-3`; the fixed runs use `1e-5`, so the two sweeps differ in iteration criterion as well as spatial-mesh treatment. The separate integrated comparison supports `--stage before` then `--stage after`, with a new `--output-root`; it refuses to overwrite an existing stage or comparison directory.
+
+#### Historical profile-only regression impact
+
+The following are historical profile-only-versus-legacy snapshot differences, not failures after restoration. All 29 are float64 dimensionful spatial arrays; the test used `rtol=atol=1e-3`. `|Δ|max` is in the field's physical units, `%max` is the maximum absolute relative difference over nonzero references, and `Rmax=max(|Δ|/(1e-3+1e-3|reference|))`. Large relative tail values need not imply large absolute changes. Densities (`nH2`, `nHP`) use m^-3; temperatures (`TH`, `TH2`) eV; particle fluxes (`GammaxH`, `GammaxH2`) m^-2 s^-1; sources (`SH`, `SP`) m^-3 s^-1; and total energy fluxes (`qxH_total`, `qxH2_total`) W m^-2.
+
+| Case | Field | Failed elements | \|Δ\|max | %max | Rmax |
+|---|---|---:|---:|---:|---:|
+| C-Mod | GammaxH2 | 48/52 | 3.56756e18 | 2.7157 | 27.157 |
+| C-Mod | SH | 47/52 | 1.81282e21 | 2.65415 | 26.5415 |
+| C-Mod | SP | 47/52 | 7.34524e20 | 2.65415 | 26.5415 |
+| C-Mod | TH | 8/76 | 0.0632015 | 2.28588 | 16.7872 |
+| C-Mod | TH2 | 51/52 | 0.0353657 | 1.58562 | 10.9478 |
+| C-Mod | nH2 | 47/52 | 3.02364e15 | 2.65415 | 26.5415 |
+| C-Mod | nHP | 47/52 | 6.32929e13 | 2.65415 | 26.5415 |
+| C-Mod | qxH2_total | 52/52 | 2.05009 | 2.28561 | 22.2406 |
+| C-Mod | qxH_total | 9/76 | 90.8179 | 0.695868 | 6.95814 |
+| DIII-D | GammaxH | 5/72 | 1.30136e16 | 0.266278 | 2.66278 |
+| DIII-D | GammaxH2 | 48/52 | 8.09627e15 | 3.72812 | 37.2812 |
+| DIII-D | SH | 46/52 | 2.70788e18 | 3.99295 | 39.9295 |
+| DIII-D | SP | 46/52 | 8.90751e17 | 3.99295 | 39.9295 |
+| DIII-D | TH | 10/72 | 0.0406231 | 0.373964 | 3.41724 |
+| DIII-D | TH2 | 45/52 | 0.0856158 | 1.88969 | 15.4801 |
+| DIII-D | nH2 | 46/52 | 1.84541e13 | 3.99295 | 39.9295 |
+| DIII-D | nHP | 46/52 | 2.40331e12 | 3.99295 | 39.9295 |
+| DIII-D | qxH2_total | 52/52 | 0.011676 | 21.7821 | 11.082 |
+| DIII-D | qxH_total | 2/72 | 0.252572 | 0.111784 | 1.11291 |
+| MAST-U | GammaxH | 38/229 | 1.11685e16 | 17.9771 | 179.771 |
+| MAST-U | GammaxH2 | 66/147 | 6.69969e15 | 1.64793 | 16.4793 |
+| MAST-U | SH | 103/147 | 7.43108e17 | 1.89457 | 18.9457 |
+| MAST-U | SP | 103/147 | 5.28818e17 | 1.89457 | 18.9457 |
+| MAST-U | TH | 105/229 | 0.0254595 | 0.465016 | 3.928 |
+| MAST-U | TH2 | 40/147 | 0.0135236 | 0.667958 | 3.41062 |
+| MAST-U | nH2 | 103/147 | 1.34174e13 | 1.89457 | 18.9457 |
+| MAST-U | nHP | 103/147 | 3.93677e11 | 1.89457 | 18.9457 |
+| MAST-U | qxH2_total | 140/147 | 0.00959977 | 166.717 | 8.36128 |
+| MAST-U | qxH_total | 21/229 | 0.122361 | 0.214538 | 1.49832 |
 
 ### A3: Numerical Quadrature
 
