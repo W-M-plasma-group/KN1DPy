@@ -226,7 +226,10 @@ def main():
     parser.add_argument("--h-nv", type=int, default=10)
     parser.add_argument("--h2-nv", type=int, default=6)
     parser.add_argument("--grid-factor", type=float, default=0.3)
+    parser.add_argument("--h-grid-factor", type=float)
     parser.add_argument("--truncate", type=float, default=1e-5)
+    parser.add_argument("--atomic-energy-bins", nargs="+", type=float)
+    parser.add_argument("--feasibility-audit", action="store_true")
     parser.add_argument("--compute-errors", action="store_true")
     parser.add_argument("--no-trace", action="store_true")
     args = parser.parse_args()
@@ -243,8 +246,14 @@ def main():
     config["kinetic_h"]["ion_rate"] = args.ion_rate
     config["kinetic_h"]["mesh_size"] = args.h_nv
     config["kinetic_h2"]["mesh_size"] = args.h2_nv
-    config["kinetic_h"]["grid_fctr"] = args.grid_factor
+    config["kinetic_h"]["grid_fctr"] = (
+        args.h_grid_factor if args.h_grid_factor is not None else args.grid_factor
+    )
     config["kinetic_h2"]["grid_fctr"] = args.grid_factor
+    if args.atomic_energy_bins is not None:
+        if not all(np.isfinite(v) and v > 0 for v in args.atomic_energy_bins):
+            raise ValueError("Atomic energy bins must be finite and positive")
+        config["kinetic_h"]["extra_energy_bins_eV"] = args.atomic_energy_bins
     # Omit recomb_rate: at every checkpoint this selects the legacy matching
     # model (Janev for AMJUEL ionization, ADAS for ADAS ionization).
     config["kinetic_h"].pop("recomb_rate", None)
@@ -274,6 +283,17 @@ def main():
             audit.observe("atomic_transport_A", coeffs.A)
             audit.observe("atomic_transport_C", coeffs.C)
             return coeffs
+
+        def _test_grid_spacing(self, alpha_c):
+            try:
+                return super()._test_grid_spacing(alpha_c)
+            finally:
+                limit = self.Errors.Max_dx
+                if limit is not None and np.size(limit) == self.mesh.x.size - 1:
+                    dx = np.diff(self.mesh.x)
+                    if np.any(dx > limit):
+                        np.savez_compressed(args.output / "H_grid_spacing_failure.npz",
+                                            x=self.mesh.x, dx=dx, max_dx=limit)
 
         def _compute_beta_cx(self, distribution):
             output = super()._compute_beta_cx(distribution)
@@ -326,6 +346,13 @@ def main():
                 audit.wrap_array(module, "create_shifted_maxwellian")
         src, start = inspect.getsourcelines(original_h)
         audit.lines = {start + i: line for i, line in enumerate(src)}
+    feasibility = None
+    if args.feasibility_audit:
+        if not args.no_trace:
+            raise ValueError("Use --no-trace with --feasibility-audit")
+        from num020_feasibility_audit import FeasibilityAudit
+        feasibility = FeasibilityAudit(args.output)
+        feasibility.install(kn1d, interp, shifted)
     metadata = {
         "checkpoint": args.checkpoint, "source_root": str(source),
         "source_sha256": {name: hashlib.sha256((source / "KN1DPy" / name).read_bytes()).hexdigest()
@@ -336,6 +363,7 @@ def main():
         "diagnostic_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "config": config, "truncate": args.truncate, "max_gen": 100,
         "compute_errors": args.compute_errors,
+        "feasibility_audit": args.feasibility_audit,
         "trace": not args.no_trace,
         "thread_environment": {key: os.environ.get(key) for key in
                                ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")},
@@ -388,6 +416,8 @@ def main():
                 metadata["verified_reaction_models"] = {
                     "ionization": solver.ion_rate_option, "recombination": recombination,
                 }
+            else:
+                state["reaction_coefficients"] = solver.Internal.sigv
             np.savez_compressed(args.output / f"{species}_grid.npz", **state)
             errs = {name: np.asarray(value) for name, value in vars(solver.Errors).items()
                     if value is not None and np.asarray(value).dtype.kind in "fiu"}
@@ -413,6 +443,8 @@ def main():
             "events_in_first_observation_order": audit.events,
             "counts": audit.counts,
         }, indent=2), encoding="utf-8")
+        if feasibility is not None:
+            feasibility.save()
 
 
 if __name__ == "__main__":
