@@ -55,6 +55,8 @@ def main():
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--variants", nargs="+", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--without-feasibility", action="store_true",
+                        help="Compare completed runs without remap-audit files")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     runs = [args.baseline, *args.variants]
@@ -87,6 +89,8 @@ def main():
             })
             with np.load(run / "raw" / f"KN1D_{species}.npz") as raw:
                 data[(run.name, species)] = {key: raw[key].copy() for key in (f"x{species}", *FIELDS[species])}
+        if args.without_feasibility:
+            continue
         remaps = unique_remaps(run / "remap_feasibility.csv")
         for stage in ("fH2A", "fSHA", "fHM"):
             subset = [(first, last) for first, last in remaps if first["remap"] == stage]
@@ -160,9 +164,13 @@ def main():
         plt.close(fig)
 
     for name, rows in (("run_metrics.csv", metrics), ("grid_metrics.csv", grids),
-                       ("remap_counts.csv", feasibility), ("profile_changes.csv", differences),
+                       ("profile_changes.csv", differences),
                        ("profile_comparison.csv", profile_rows)):
         write_rows(args.output / name, rows)
+    if feasibility:
+        write_rows(args.output / "remap_counts.csv", feasibility)
+    else:
+        print("Remap feasibility not audited in this comparison.")
 
 
 if __name__ == "__main__":

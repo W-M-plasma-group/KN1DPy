@@ -230,6 +230,8 @@ def main():
     parser.add_argument("--truncate", type=float, default=1e-5)
     parser.add_argument("--atomic-energy-bins", nargs="+", type=float)
     parser.add_argument("--feasibility-audit", action="store_true")
+    parser.add_argument("--transport-audit", action="store_true")
+    parser.add_argument("--shifted-projection-experiment", action="store_true")
     parser.add_argument("--compute-errors", action="store_true")
     parser.add_argument("--no-trace", action="store_true")
     args = parser.parse_args()
@@ -261,6 +263,10 @@ def main():
     raw = args.output / "raw"
     raw.mkdir()
     audit = Audit(args.output)
+    transport = None
+    if args.transport_audit:
+        from num020_transport_audit import TransportAudit
+        transport = TransportAudit(args.output / "transport_audit.csv")
     solver_objects = {}
     original_h, original_h2 = kn1d.KineticH, kn1d.KineticH2
 
@@ -285,6 +291,8 @@ def main():
             return coeffs
 
         def _test_grid_spacing(self, alpha_c):
+            if transport is not None:
+                transport.observe("H", self, alpha_c)
             try:
                 return super()._test_grid_spacing(alpha_c)
             finally:
@@ -322,6 +330,11 @@ def main():
             audit.observe("H2_output_fSH", result.fSH)
             return result
 
+        def _test_grid_spacing(self, alpha_c):
+            if transport is not None:
+                transport.observe("H2", self, alpha_c)
+            return super()._test_grid_spacing(alpha_c)
+
         def _compute_beta_cx(self, distribution, nHP):
             output = super()._compute_beta_cx(distribution, nHP)
             if not args.no_trace:
@@ -353,6 +366,13 @@ def main():
         from num020_feasibility_audit import FeasibilityAudit
         feasibility = FeasibilityAudit(args.output)
         feasibility.install(kn1d, interp, shifted)
+    projection = None
+    if args.shifted_projection_experiment:
+        if args.feasibility_audit or not args.no_trace:
+            raise ValueError("Shifted projection requires --no-trace and no feasibility audit")
+        from num020_shifted_experiment import ShiftedProjectionExperiment
+        projection = ShiftedProjectionExperiment(args.output / "shifted_projection.json")
+        projection.install(shifted)
     metadata = {
         "checkpoint": args.checkpoint, "source_root": str(source),
         "source_sha256": {name: hashlib.sha256((source / "KN1DPy" / name).read_bytes()).hexdigest()
@@ -364,6 +384,8 @@ def main():
         "config": config, "truncate": args.truncate, "max_gen": 100,
         "compute_errors": args.compute_errors,
         "feasibility_audit": args.feasibility_audit,
+        "transport_audit": args.transport_audit,
+        "shifted_projection_experiment": args.shifted_projection_experiment,
         "trace": not args.no_trace,
         "thread_environment": {key: os.environ.get(key) for key in
                                ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")},
@@ -445,6 +467,10 @@ def main():
         }, indent=2), encoding="utf-8")
         if feasibility is not None:
             feasibility.save()
+        if transport is not None:
+            transport.save()
+        if projection is not None:
+            projection.save()
 
 
 if __name__ == "__main__":
