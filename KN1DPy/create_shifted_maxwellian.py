@@ -4,6 +4,21 @@ from .common import constants as CONST
 from .make_dvr_dvx import VSpace_Differentials
 
 
+def _positivity_scale(weighted_dist, correction):
+    nonzero = np.nonzero(weighted_dist)
+    if nonzero[0].size == 0:
+        return 1.0
+
+    ratios = -correction[nonzero] / weighted_dist[nonzero]
+    if not np.all(np.isfinite(ratios)):
+        raise FloatingPointError("Nonfinite positivity-limiter ratio")
+
+    max_ratio = np.max(ratios)
+    if max_ratio <= 1.0:
+        return 1.0
+    return 1.0 / max_ratio
+
+
 def compensate_distribution(f_slice, vdiff, vr, vx, vth, target_vx, target_energy, nb = 1, assume_pos = True):
     '''
     Custom Compensation scheme to give a distribution desired moments. Performs on one slice of the distribution.
@@ -36,6 +51,13 @@ def compensate_distribution(f_slice, vdiff, vr, vx, vth, target_vx, target_energ
             Adjusted distribution function
         s : float
             Correction scalar (Used in interp_fvrvxx)
+
+    Notes
+    -----
+        Moment residuals within a floating-point accumulation bound leave the
+        input distribution unchanged. The bound uses gamma_n = n*eps/(1-n*eps),
+        where n is the number of velocity-space terms plus the moment arithmetic,
+        scaled by the absolute moment contributions and the target/current moments.
     '''
 
     #NOTE Get nb name checked
@@ -47,6 +69,41 @@ def compensate_distribution(f_slice, vdiff, vr, vx, vth, target_vx, target_energ
     # Compute present moments of Maxwell, WxMax, and EMax (x_moment, energy_moment)
     vx_moment = vth*np.sum(vdiff.dvr_vol*np.matmul(f_slice, (vx*vdiff.dvx))) / nb
     energy_moment = (vth**2)*np.sum(vdiff.dvr_vol*np.matmul((vdiff.vmag_squared*f_slice), vdiff.dvx)) / nb
+
+    eps = np.finfo(float).eps
+    operation_count = f_slice.size + 4
+    operation_product = operation_count * eps
+    roundoff_factor = operation_product / (1.0 - operation_product)
+    vx_contributions = (
+        vdiff.dvr_vol[:, np.newaxis]
+        * f_slice
+        * (vx * vdiff.dvx)[np.newaxis, :]
+    )
+    energy_contributions = (
+        vdiff.dvr_vol[:, np.newaxis]
+        * f_slice
+        * vdiff.vmag_squared
+        * vdiff.dvx[np.newaxis, :]
+    )
+    vx_scale = abs(vth / nb) * np.sum(np.abs(vx_contributions))
+    energy_scale = abs(vth**2 / nb) * np.sum(np.abs(energy_contributions))
+    vx_tolerance = roundoff_factor * max(
+        abs(vx_moment), abs(target_vx), vx_scale
+    )
+    energy_tolerance = roundoff_factor * max(
+        abs(energy_moment), abs(target_energy), energy_scale
+    )
+    if (
+        np.isfinite(vx_moment)
+        and np.isfinite(energy_moment)
+        and np.isfinite(target_vx)
+        and np.isfinite(target_energy)
+        and np.isfinite(vx_tolerance)
+        and np.isfinite(energy_tolerance)
+        and abs(target_vx - vx_moment) <= vx_tolerance
+        and abs(target_energy - energy_moment) <= energy_tolerance
+    ):
+        return f_slice.copy(), 1.0
 
     # Compute weighted function from distribution, padded with zeros
     weighted_dist = np.zeros((vr.size+2, vx.size+2), dtype=np.float64) #NOTE Check with someone if this name is accurate
@@ -147,9 +204,7 @@ def compensate_distribution(f_slice, vdiff, vr, vx, vth, target_vx, target_energ
     # Additional stuff for interp_fvrvxx
     s = 1
     if (not assume_pos) and (not allow_neg):
-        ii = np.nonzero(weighted_dist)
-        if np.size(ii) > 0:
-            s = min(1/np.max(-correction[ii]/weighted_dist[ii]),1)
+        s = _positivity_scale(weighted_dist, correction)
 
     f_slice = nb*(weighted_dist + s*correction) / vdiff.volume
 
