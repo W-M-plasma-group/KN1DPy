@@ -238,7 +238,7 @@ Evidence classifications:
 - **Boundary-warning relationship:** The MAST-U and C-Mod `max(Xa)` and `min(Vra)` warnings come from `_test_bounds` after the correction step. With `do_warn=0.005`, they indicate a non-negligible value at the edge of the interpolation support, where values beyond support are set to zero. The recorded simulations converged with finite outputs. These truncation warnings are distinct from the signed-zero limiter failure, though their independent particle/energy-moment impact remains unquantified.
 - **Potential consequences:** The confirmed limiter failure contaminates all distribution moments at affected spatial samples and can propagate NaNs into solver calculations. Separately, interpolation-support truncation may alter particle and energy moments when warned boundary values are non-negligible.
 - **Resolution:** The signed-zero case returns a finite distribution with scale one; genuine corrections retain the existing algorithm, including nonnegative output when limited. Identity and equivalent-normalization references pass without changing tolerances. The MAST-U/C-Mod support warnings remain documented and were not suppressed or corrected.
-- **Resolution commit:** Recorded in the post-commit documentation update.
+- **Resolution commit:** `c2eb6daba9416b83144b1af2bc517d23c4f00891`.
 
 ### NUM-017: ADAS mesh estimate falls back to Janev
 
