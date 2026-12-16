@@ -43,3 +43,6 @@ snaptol = ">=0.0.5"
 
 [tool.setuptools.packages.find]
 where = ["."]
+
+[tool.setuptools.package-data]
+KN1DPy = ["rates/johnson_hinnov/*.npz"]
