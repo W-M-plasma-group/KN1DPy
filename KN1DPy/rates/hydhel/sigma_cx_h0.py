@@ -14,8 +14,8 @@ from .h1_cx_h0_data import (
 
 
 _CM2_TO_M2 = 1.0e-4
-_ATOMIC_MASS_KG = 1.66053906660e-27
-_EV_TO_J = 1.602176634e-19
+AMU_KG = 1.66053906660e-27
+EV_TO_J = 1.602176634e-19
 
 
 def _validated_nonnegative(values: ArrayLike, name: str) -> NDArray[np.float64]:
@@ -27,6 +27,25 @@ def _validated_nonnegative(values: ArrayLike, name: str) -> NDArray[np.float64]:
     if np.any(result < 0.0):
         raise ValueError(f"{name} must be nonnegative")
     return result
+
+
+def hydhel_reference_energy_ev(
+    relative_speed_m_s: ArrayLike,
+) -> float | NDArray[np.float64]:
+    """Map physical relative speed to the HYDHEL 1-amu laboratory energy."""
+    speed = _validated_nonnegative(relative_speed_m_s, "relative speed")
+    scalar = speed.ndim == 0
+    with np.errstate(over="ignore", invalid="ignore"):
+        energy = (
+            0.5
+            * CROSS_SECTION_MASS_AMU
+            * AMU_KG
+            * np.square(speed)
+            / EV_TO_J
+        )
+    if not np.all(np.isfinite(energy)):
+        raise ValueError("HYDHEL reference energy is not representable as finite")
+    return float(energy) if scalar else energy
 
 
 def _log_sigma_cm2(
@@ -113,8 +132,8 @@ def sigma_v_cx_h0_hydhel(
             np.log(
                 0.5
                 * CROSS_SECTION_MASS_AMU
-                * _ATOMIC_MASS_KG
-                / _EV_TO_J
+                * AMU_KG
+                / EV_TO_J
             )
             + 2.0 * np.log(positive_speed)
         )

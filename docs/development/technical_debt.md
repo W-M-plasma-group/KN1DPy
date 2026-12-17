@@ -383,6 +383,19 @@ Evidence classifications:
 - **Closure criteria:** Manufactured rate profiles reproduce analytically predicted grid behavior; production wrappers supply physical rates without changing numerical policy.
 - **Resolution commit:** None.
 
+### ARCH-005: Low-energy treatment for Maxwellian-averaged CX rates is shared by clipping
+
+- **Date identified:** 2026-12-17
+- **Priority:** Low
+- **Status:** Deferred; cross-database comparison pending.
+- **Evidence classification:** Architectural improvement; not a confirmed numerical defect.
+- **Production source location:** [`kinetic_h.py`](../../KN1DPy/kinetic_h.py#L1300), [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L150).
+- **Related verification requirements:** Future simple-CX database consistency and physical rate-domain assessment.
+- **Description and evidence:** Simple-CX models use database rates as functions of ion temperature and neutral beam energy. Janev historically clips these arguments to 0.1–20,100 eV; the approved HYDHEL H.3 path adopts the same interval. The source gives no H.3 validity bounds. Against the H.1 Maxwellian integration, the clipped H.3 rate differs by up to 9.73% for H and 17.52% for D over the specified low-temperature/low-beam comparison conditions, with the largest differences at zero beam. These comparisons do not establish an H.3 fit error or a production numerical defect.
+- **Proposed research:** Assess alternative treatments of low-energy and out-of-range Maxwellian-averaged charge-exchange rate coefficients across all supported simple-CX databases. Compare clipping with physically consistent Maxwellian averaging, considering accuracy, robustness, and computational cost.
+- **Closure criteria:** Compare supported simple-CX models on scientifically approved conditions, quantify runtime costs and edge behavior, and select/document any shared policy without changing defaults or weakening conservation and robustness requirements.
+- **Resolution commit:** None.
+
 ## ENV Issue
 
 ### ENV-001: Active regression environment lacks the `snaptolshot` fixture

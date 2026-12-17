@@ -26,7 +26,13 @@ from .rates.janev.sigmav_cx_h0 import sigmav_cx_h0
 from .rates.janev.sigmav_ion_h0 import sigmav_ion_h0
 from .rates.janev.sigmav_rec_h1s import sigmav_rec_h1s
 from .rates.johnson_hinnov.johnson_hinnov import Johnson_Hinnov
-from .rates.hydhel import sigma_v_cx_h0_hydhel
+from .rates.hydhel import (
+    hydhel_reference_energy_ev,
+    sigma_v_cx_h0_hydhel,
+    sigmav_cx_h0_hydhel_h3,
+)
+from .rates.hydhel.h1_cx_h0_data import CROSS_SECTION_MASS_AMU
+from .rates.hydhel.sigma_cx_h0 import AMU_KG
 from .utils import (
     KHCollisions,
     KHConfig,
@@ -183,15 +189,6 @@ class KineticH:
             raise ValueError(
                 f"Invalid atomic CX rate option {self.cx_rate_option!r}; "
                 f"expected one of {', '.join(VALID_CX_RATE_OPTIONS)}."
-            )
-        if (
-            self.cx_rate_option == 'hydhel'
-            and self.COLLISIONS.H_P_CX
-            and self.COLLISIONS.SIMPLE_CX
-        ):
-            raise ValueError(
-                "HYDHEL simple CX is unavailable: H.3 has no source-established "
-                "low-beam-energy boundary treatment."
             )
         self._sig_cx_rate_option = None
         self._alpha_cx_rate_option = None
@@ -1305,14 +1302,30 @@ class KineticH:
 
         if self.COLLISIONS.SIMPLE_CX:
             if cx_rate_option == 'hydhel':
-                raise ValueError(
-                    "HYDHEL simple CX is unavailable: H.3 has no "
-                    "source-established low-beam-energy boundary treatment."
+                # Convert to the 1-amu fit convention before the adopted
+                # Janev-aligned clipping interval is applied.
+                temperature_ref = (
+                    np.asarray(self.mesh.Ti)
+                    * (CROSS_SECTION_MASS_AMU * AMU_KG)
+                    / (self.mu * CONST.H_MASS)
                 )
-            # Option (B): Use maxwellian weighted <sigma v>
-
-            # Charge Exchange sink rate
-            self.Internal.Alpha_CX = sigmav_cx_h0(self.Internal.Ti_mu, self.Internal.ErelH_P) / self.vth
+                relative_speed = self.vth * np.sqrt(
+                    self.Internal.vr2vx_vxi2
+                )
+                beam_energy_ref = hydhel_reference_energy_ev(relative_speed)
+                temperature_ref = np.clip(temperature_ref, 0.1, 20100.0)
+                beam_energy_ref = np.clip(beam_energy_ref, 0.1, 20100.0)
+                sigmav = sigmav_cx_h0_hydhel_h3(
+                    temperature_ref[None, None, :],
+                    beam_energy_ref,
+                )
+            else:
+                # Option (B): Use Maxwellian weighted <sigma v>.
+                sigmav = sigmav_cx_h0(
+                    self.Internal.Ti_mu,
+                    self.Internal.ErelH_P,
+                )
+            self.Internal.Alpha_CX = sigmav / self.vth
             for k in range(self.nx):
                 self.Internal.Alpha_CX[:,:,k] = self.Internal.Alpha_CX[:,:,k]*self.Internal.ni[k]
 

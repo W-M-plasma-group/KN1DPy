@@ -261,8 +261,8 @@ calculations continue to use the physical isotope mass
 to H.1. Applying the hydrogen data to deuterium is an isotope-transfer
 approximation, not a deuterium-specific database fit.
 
-For a future H.3 simple-rate call, the database arguments implied by the
-accepted reference-mass convention are
+The solver-facing H.3 simple-rate path now uses the reviewed reference-mass
+convention
 \[
 T_{\rm ref}=T_i\frac{1\ {\rm amu}}{\mu m_{\rm H}},\qquad
 E_{b,\rm ref}=\frac{(1\ {\rm amu})|\mathbf v_n-\mathbf U_i|^2}{2e}.
@@ -273,33 +273,75 @@ relative velocity. These relations avoid applying the isotope factor twice;
 the physical mass remains in the distribution and moments. The H.3
 temperature-mass and beam-energy conventions themselves are not explicit in
 the source, so this is a reviewed transfer convention rather than a source
-statement.
+statement. After converting both physical arguments, the solver-facing path
+clips \(T_{\rm ref}\) and \(E_{b,\rm ref}\) to 0.1–20,100 eV. This is the
+approved implementation convention adopted for consistency with the existing
+Janev simple-CX path; it is **not** a published H.3 validity interval or
+boundary rule. The standalone H.3 polynomial evaluator is unchanged and
+continues to require positive finite inputs without clipping. There is no H.2
+fallback or runtime Maxwellian quadrature.
 
-The simple operator remains Janev-only for now. H.3 requires positive beam
-energy and has no source-published low-energy validity boundary. Direct
-evaluation against the zero-beam H.1 Maxwellian average shows H.2 differs by
-24.20% at \(T_p=0.1\) eV, 2.42% at 1 eV, 0.74% at 10 eV, and about 0.9% at
-2000 eV. H.3 at \(E_b=0.01\) eV differs from that zero-beam limit by thousands
-of percent in several low-temperature cases, while at \(10^{-6}\) eV the
-polynomial is not representable for representative temperatures. These
-finite-beam/zero-beam comparisons diagnose the boundary, not the H.3 fit
-error at nonzero energy. Consequently `cx_rate="hydhel"` with
-`SIMPLE_CX=true` is rejected rather than clipped, extrapolated, or silently
-replaced by H.2.
+The same model selection reaches `kn1d`, `kn1d_lite`, and the TORAX-facing
+source configuration. The default remains Janev. The simple operator's gain
+and loss, normalization, particle conservation, cache invalidation, and
+physical moment calculations are unchanged. The actual isotope mass remains
+in the velocity distribution and physical moments; no additional isotope
+factor is applied inside H.3.
 
-For the existing C-Mod and MAST-U simple-CX meshes (\(\mu=2\), zero flow,
-10-point radial velocity grid), the proposed H.3 arguments range from
-\(T_{\rm ref}=2.56\)–164.39 eV and \(E_{b,\rm ref}=2.64\)–2941.02 eV for
-C-Mod, and \(T_{\rm ref}=4.96\)–282.18 eV and \(E_{b,\rm ref}=2.50\)–2590.92
-eV for MAST-U. In paired samples across each mesh, H.3 differs from the
-peak-resolved H.1 Maxwellian average by at most 0.86% and 1.04%,
-respectively. These example ranges and comparisons are not source-established
-validity limits and do not resolve behavior for other meshes or near-zero
-beam energies.
+### Approved H.3 clipping assessment
 
-Atomic spatial-mesh refinement still estimates CX with the Janev
-`sigmav_cx_h0` rate at its minimum-energy proxy. This heuristic does not
-switch when `cx_rate="hydhel"`; a model-consistent mesh estimate should be
-reviewed before integrated scientific verification. No mesh algorithm,
-physical constant, Janev routine, default, or regression reference was
-changed in this integration checkpoint.
+The reproducible command
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.assess_hydhel_simple_cx_clipping
+```
+
+compares clipped H.3 with the independently integrated H.1 Maxwellian rate
+at the unclipped equivalent-hydrogen arguments. It writes 40 cases to ignored
+`Results/hydhel_simple_cx_clipping/clipping_assessment.csv`. The tested
+physical ion temperatures are 0.3, 0.5, 1, 5, and 10 eV; the tested physical
+neutral beam energies relative to local ion flow are 0, 0.01, 0.1, and 1 eV.
+For isotope mass \(m_s=\mu m_{\rm H}\), both arguments are scaled by
+\(m_{\rm ref}/m_s\), where \(m_{\rm ref}=1\) amu. The 1-amu H.1 integral uses
+the same converted \(T_{\rm ref}\) and the true, unclipped beam energy. These
+are comparison conditions, not source-established H.3 fit limits.
+
+Across each four-energy set, the maximum absolute H.3/H.1 relative difference
+occurs at zero beam energy:
+
+| Physical \(T_i\) (eV) | H maximum \(|\Delta|\) (%) | D maximum \(|\Delta|\) (%) |
+|---:|---:|---:|
+| 0.3 | 9.73 | 17.52 |
+| 0.5 | 5.75 | 11.49 |
+| 1 | 2.44 | 5.75 |
+| 5 | 0.86 | 0.97 |
+| 10 | 0.74 | 0.86 |
+
+This assessment quantifies the adopted approximation against a distinct
+representation, not an H.3 implementation error. The source does not state
+the validity domain for its reported 1.1026% maximum fit error; therefore
+these low-temperature differences cannot be interpreted as a violation of
+that statistic. In particular, the larger D differences arise after mapping
+to half the H reference temperature and beam energy at the same physical H/D
+conditions.
+
+The practical minimum physical plasma ion temperature in our applications is
+approximately 0.3 eV. Room-temperature neutral populations
+(\(k_BT\simeq0.0259\) eV at 300 K) provide additional cold-neutral context,
+but their birth energy is not the operator's beam argument: \(E_b\) is formed
+from the neutral velocity relative to the local ion flow. The analysis does
+not claim a validated H.3 rate for room-temperature source populations.
+
+### Atomic mesh consistency
+
+The atomic spatial-mesh refinement proxy now follows `cx_rate`: Janev
+continues to use its existing `sigmav_cx_h0` call, while HYDHEL uses H.3 at
+the corresponding 1-amu equivalent temperature and energy. The physical
+temperature and minimum-speed energy are converted before applying the same
+0.1–20,100 eV solver convention. To preserve the existing mesh algorithm,
+this proxy still uses the minimum radial thermal speed and assumes zero
+plasma flow; it is a scalar-rate mesh estimate, not the full
+velocity-dependent CX operator. Molecular mesh rates are unchanged.
+
+No molecular CX, default model, Janev implementation, physical constant,
+regression reference, or collision-operator formulation was changed.

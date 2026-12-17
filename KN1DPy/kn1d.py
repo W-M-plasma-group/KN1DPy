@@ -200,7 +200,7 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
     jh = Johnson_Hinnov()
 
     nv_h = mesh_size_h
-    kh_mesh = KineticMesh('h', mu, x, Ti, Te, n, PipeDia, jh=jh, E0=E0_h, nv=nv_h, fctr=fctr_h, ion_rate=ion_rate_option)
+    kh_mesh = KineticMesh('h', mu, x, Ti, Te, n, PipeDia, jh=jh, E0=E0_h, nv=nv_h, fctr=fctr_h, ion_rate=ion_rate_option, cx_rate=cfg_h.cx_rate)
 
 
     # --- Initialize variables ---

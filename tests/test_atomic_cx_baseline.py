@@ -473,17 +473,182 @@ def test_invalid_atomic_cx_rate_option_is_rejected():
         )
 
 
-def test_hydhel_simple_cx_is_rejected_pending_h3_boundary_review():
-    with pytest.raises(ValueError, match="H.3.*low-beam-energy"):
-        KineticH(
-            None,
-            1,
-            np.zeros(1),
-            np.zeros((1, 1)),
-            0.0,
-            config=KHConfig(cx_rate="hydhel"),
-            coll_config=KHCollisions(H_P_CX=True, SIMPLE_CX=True),
-        )
+def test_hydhel_simple_cx_is_enabled_with_solver_facing_h3_clipping():
+    solver, _, _, _ = _build_cx_solver(simple=True)
+    solver.cx_rate_option = "hydhel"
+    solver.Internal.vr2vx_vxi2 = np.zeros((2, 2, 1))
+    solver.Internal.Ti_mu = np.ones((2, 2, 1))
+    solver.Internal.ErelH_P = np.zeros((2, 2, 1))
+    solver._compute_alpha_cx()
+
+    assert np.isfinite(solver.Internal.Alpha_CX).all()
+
+
+@pytest.mark.parametrize("mu", [1, 2])
+def test_hydhel_simple_cx_uses_isotope_and_drift_converted_arguments(
+    monkeypatch, mu
+):
+    ion_temperature_ev = 100.0
+    mass_amu_kg = 1.66053906660e-27
+    ev_to_j = 1.602176634e-19
+    solver, vr, vx, _ = _build_cx_solver(mu=mu, simple=True)
+    solver.cx_rate_option = "hydhel"
+    solver.mesh.Ti = np.array([ion_temperature_ev])
+    solver.vth = np.sqrt(
+        2.0 * CONST.Q * ion_temperature_ev / (mu * CONST.H_MASS)
+    )
+    solver.vxi = np.array([3.0 * solver.vth])
+    solver.Internal.vr2vx_vxi2 = (
+        vr[:, None, None] ** 2
+        + (vx[None, :, None] - solver.vxi[0] / solver.vth) ** 2
+    )
+    calls = {}
+
+    def capture_h3(temperature, beam_energy):
+        temperature, beam_energy = np.broadcast_arrays(temperature, beam_energy)
+        calls["temperature"] = temperature.copy()
+        calls["beam_energy"] = beam_energy.copy()
+        return np.full(temperature.shape, 4.0e-14)
+
+    monkeypatch.setattr(
+        kinetic_h_module,
+        "sigmav_cx_h0_hydhel_h3",
+        capture_h3,
+    )
+    solver._compute_alpha_cx()
+
+    relative_speed = solver.vth * np.sqrt(solver.Internal.vr2vx_vxi2)
+    expected_temperature = (
+        ion_temperature_ev * mass_amu_kg / (mu * CONST.H_MASS)
+    )
+    expected_energy = (
+        0.5 * mass_amu_kg * relative_speed**2 / ev_to_j
+    )
+    np.testing.assert_allclose(calls["temperature"], expected_temperature)
+    np.testing.assert_allclose(calls["beam_energy"], expected_energy)
+    assert np.all(calls["beam_energy"] > 0.1)
+    np.testing.assert_allclose(
+        solver.Internal.Alpha_CX,
+        4.0e-14 * solver.Internal.ni[0] / solver.vth,
+    )
+
+
+@pytest.mark.parametrize(
+    ("ion_temperature_ev", "relative_speed", "expected_temperature", "expected_energy"),
+    [
+        (0.01, 0.0, 0.1, 0.1),
+        (50000.0, 1.0e7, 20100.0, 20100.0),
+    ],
+)
+def test_hydhel_simple_cx_clips_both_arguments_after_conversion(
+    monkeypatch,
+    ion_temperature_ev,
+    relative_speed,
+    expected_temperature,
+    expected_energy,
+):
+    solver, _, _, _ = _build_cx_solver(simple=True)
+    solver.cx_rate_option = "hydhel"
+    solver.mesh.Ti = np.array([ion_temperature_ev])
+    solver.vth = 1.0
+    solver.Internal.vr2vx_vxi2 = np.full(
+        (2, 2, 1), relative_speed**2
+    )
+    captured = {}
+
+    def capture_h3(temperature, beam_energy):
+        temperature, beam_energy = np.broadcast_arrays(temperature, beam_energy)
+        captured["temperature"] = temperature.copy()
+        captured["beam_energy"] = beam_energy.copy()
+        return np.ones(temperature.shape)
+
+    monkeypatch.setattr(
+        kinetic_h_module,
+        "sigmav_cx_h0_hydhel_h3",
+        capture_h3,
+    )
+    solver._compute_alpha_cx()
+
+    np.testing.assert_array_equal(
+        captured["temperature"],
+        np.full((2, 2, 1), expected_temperature),
+    )
+    np.testing.assert_array_equal(
+        captured["beam_energy"],
+        np.full((2, 2, 1), expected_energy),
+    )
+
+
+def test_hydhel_simple_cx_particle_conservation_and_moment_diagnostics():
+    solver, vr, vx, differential = _build_cx_solver(
+        mu=2,
+        vth=2.0e5,
+        simple=True,
+    )
+    solver.cx_rate_option = "hydhel"
+    solver.mesh.Ti = np.array([100.0])
+    solver.vxi = np.array([0.5 * solver.vth])
+    solver._init_grid()
+    solver._compute_alpha_cx()
+
+    fH = np.array(
+        [[[1.0], [3.0]], [[2.0], [5.0]]],
+        dtype=float,
+    )
+    neutral_density = np.array(
+        [
+            np.sum(
+                differential.dvr_vol[:, None]
+                * (fH[:, :, 0] @ differential.dvx)
+            )
+        ]
+    )
+    beta = solver._compute_beta_cx(fH)
+    sink = np.sum(
+        differential.dvr_vol[:, None]
+        * solver.Internal.Alpha_CX[:, :, 0]
+        * fH[:, :, 0]
+        * differential.dvx[None, :]
+    )
+    source = np.sum(
+        differential.dvr_vol[:, None]
+        * beta[:, :, 0]
+        * differential.dvx[None, :]
+    )
+    np.testing.assert_allclose(source, sink, rtol=2e-14)
+
+    solver.Internal.alpha_ion = np.zeros(1)
+    solver.Internal.Rec = np.zeros(1)
+    solver.Internal.Sn = np.zeros_like(fH)
+    solver.Internal.vr2vx2 = vr[:, None, None] ** 2 + vx[None, :, None] ** 2
+    collision_freqs = CollisionType(
+        H_H=np.zeros(1),
+        H_P=np.zeros(1),
+        H_H2=np.zeros(1),
+    )
+    m_sums = type(
+        "MSums",
+        (),
+        {
+            "H_P": np.zeros_like(fH),
+            "H_H2": np.zeros_like(fH),
+            "H_H": np.zeros_like(fH),
+        },
+    )()
+    solver._compile_results(
+        fH,
+        neutral_density,
+        np.zeros_like(fH),
+        np.zeros_like(fH),
+        np.zeros_like(fH),
+        beta,
+        collision_freqs,
+        m_sums,
+    )
+    assert np.isfinite(solver.Output.RxHCX).all()
+    assert np.isfinite(solver.Output.EHCX).all()
+    assert solver.Output.RxHCX[0] != 0.0
+    assert solver.Output.EHCX[0] != 0.0
 
 
 def test_janev_alpha_cx_diagnostic_is_rejected_for_hydhel():
@@ -638,8 +803,11 @@ def test_cx_matrix_is_rebuilt_when_selected_rate_model_changes(monkeypatch):
     assert not np.array_equal(solver.Internal.SIG_CX, janev_matrix)
 
 
-def test_cached_cx_frequency_is_invalidated_when_rate_model_changes(monkeypatch):
-    solver, _, _, _ = _build_cx_solver(simple=False)
+@pytest.mark.parametrize("simple", [False, True])
+def test_cached_cx_frequency_is_invalidated_when_rate_model_changes(
+    monkeypatch, simple
+):
+    solver, _, _, _ = _build_cx_solver(simple=simple)
     solver.nx = 1
     solver.cx_rate_option = "hydhel"
     solver._alpha_cx_rate_option = "janev"

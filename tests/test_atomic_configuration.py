@@ -371,6 +371,59 @@ def test_amjuel_mesh_dispatch_propagates_local_profiles_to_both_estimates(monkey
     np.testing.assert_allclose(inputs[1][1], np.linspace(te[0], te[1], 1001))
 
 
+def test_hydhel_mesh_dispatch_uses_h3_with_equivalent_isotope_arguments(
+    monkeypatch,
+):
+    arguments = []
+
+    def h3(temperature, beam_energy):
+        temperature = np.asarray(temperature)
+        beam_energy = np.asarray(beam_energy)
+        arguments.append((temperature.copy(), beam_energy.copy()))
+        return np.full(temperature.shape, 1.0e-14)
+
+    monkeypatch.setattr(kinetic_mesh_module, "sigmav_cx_h0_hydhel_h3", h3)
+    monkeypatch.setattr(
+        kinetic_mesh_module,
+        "sigmav_cx_h0",
+        lambda *_: pytest.fail("HYDHEL mesh estimation must not use Janev"),
+    )
+
+    for mu in (1, 2):
+        KineticMesh(
+            "h",
+            mu,
+            np.array([0.0, 1.0]),
+            np.array([100.0, 100.0]),
+            np.array([10.0, 10.0]),
+            np.array([1.0e18, 1.0e18]),
+            np.zeros(2),
+            nv=4,
+            ion_rate="janev",
+            cx_rate="hydhel",
+        )
+
+    assert len(arguments) == 2
+    np.testing.assert_allclose(arguments[1][0], arguments[0][0] / 2.0)
+    np.testing.assert_allclose(arguments[1][1], arguments[0][1] / 2.0)
+    assert np.all((arguments[0][0] >= 0.1) & (arguments[0][0] <= 20100.0))
+    assert np.all((arguments[0][1] >= 0.1) & (arguments[0][1] <= 20100.0))
+
+
+def test_atomic_mesh_rejects_unknown_cx_rate_option():
+    with pytest.raises(ValueError, match="Invalid atomic CX rate option"):
+        KineticMesh(
+            "h",
+            1,
+            np.array([0.0, 1.0]),
+            np.array([10.0, 20.0]),
+            np.array([10.0, 20.0]),
+            np.array([1.0e18, 1.0e18]),
+            np.zeros(2),
+            cx_rate="unknown",
+        )
+
+
 def test_recombination_enablement_is_independent_of_data_selection():
     solver = KineticH.__new__(KineticH)
     solver.Internal = Kinetic_H_Internal()

@@ -5,6 +5,7 @@ import pytest
 
 from KN1DPy.common import constants as LEGACY_CONSTANTS
 from KN1DPy.rates.hydhel import (
+    hydhel_reference_energy_ev,
     sigma_cx_h0_hydhel,
     sigma_v_cx_h0_hydhel,
 )
@@ -295,6 +296,10 @@ def test_collision_kernel_scalar_and_array_behavior():
     assert isinstance(sigma_v_cx_h0_hydhel(100.0), float)
     assert result.shape == speeds.shape
     assert result[0, 0] == 0.0
+    energy = hydhel_reference_energy_ev(speeds)
+    expected_energy = 0.5 * _AMU_KG * speeds**2 / _EXACT_EV_TO_J
+    np.testing.assert_allclose(energy, expected_energy, rtol=2e-15, atol=0.0)
+    assert hydhel_reference_energy_ev(0.0) == 0.0
     assert np.all(np.isfinite(result))
     assert np.all(result[1:, :] >= 0.0)
 
@@ -313,6 +318,7 @@ def test_hydhel_package_exports_completed_h1_h2_and_h3_evaluators():
     assert hydhel.__all__ == [
         "sigma_cx_h0_hydhel",
         "sigma_v_cx_h0_hydhel",
+        "hydhel_reference_energy_ev",
         "sigmav_cx_h0_hydhel_h2",
         "sigmav_cx_h0_hydhel_h3",
     ]

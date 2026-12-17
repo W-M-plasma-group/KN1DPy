@@ -11,8 +11,14 @@ from .rates.janev.sigmav_h1s_h2s_hh import sigmav_h1s_h2s_hh
 from .rates.janev.sigmav_ion_h0 import sigmav_ion_h0
 from .rates.janev.sigmav_ion_hh import sigmav_ion_hh
 from .rates.amjuel.sigmav_ion_h0 import sigmav_ion_h0_amjuel
+from .rates.hydhel import (
+    hydhel_reference_energy_ev,
+    sigmav_cx_h0_hydhel_h3,
+)
+from .rates.hydhel.h1_cx_h0_data import CROSS_SECTION_MASS_AMU
+from .rates.hydhel.sigma_cx_h0 import AMU_KG
 from .rates.johnson_hinnov.johnson_hinnov import Johnson_Hinnov
-from .utils import interp_1d, reverse
+from .utils import VALID_CX_RATE_OPTIONS, interp_1d, reverse
 
 
 class KineticMesh:
@@ -57,6 +63,7 @@ class KineticMesh:
             nv          : int      = 10,
             fctr        : float    = 0.3,
             ion_rate    : str      = 'adas',
+            cx_rate     : str      = 'janev',
         ):
         """Build the neutral spatial and velocity meshes.
 
@@ -69,6 +76,12 @@ class KineticMesh:
         """
 
         print("generating kinetic_" + mesh_type + "_mesh")
+
+        if mesh_type == 'h' and cx_rate not in VALID_CX_RATE_OPTIONS:
+            raise ValueError(
+                f"Invalid atomic CX rate option {cx_rate!r}; "
+                f"expected one of {', '.join(VALID_CX_RATE_OPTIONS)}."
+            )
 
         if E0 is None:
             E0 = np.array([0.0])
@@ -159,7 +172,31 @@ class KineticMesh:
                 ioniz_rate = sigmav_ion_h0_amjuel(nfine, Tefine)
             else:
                 ioniz_rate = sigmav_ion_h0(Tefine)
-            react_rate = nfine*(ioniz_rate + sigmav_cx_h0(Tifine, np.full(xfine.shape, minE0))) + gamma_wall
+            if cx_rate == 'hydhel':
+                # Preserve the mesh proxy's minimum radial-speed, zero-flow
+                # estimate while converting it to the H.3 reference frame.
+                temperature_ref = np.clip(
+                    Tifine
+                    * (CROSS_SECTION_MASS_AMU * AMU_KG)
+                    / (mu * CONST.H_MASS),
+                    0.1,
+                    20100.0,
+                )
+                beam_energy_ref = np.clip(
+                    hydhel_reference_energy_ev(minVr),
+                    0.1,
+                    20100.0,
+                )
+                cx_rate_fine = sigmav_cx_h0_hydhel_h3(
+                    temperature_ref,
+                    np.full(xfine.shape, beam_energy_ref),
+                )
+            else:
+                cx_rate_fine = sigmav_cx_h0(
+                    Tifine,
+                    np.full(xfine.shape, minE0),
+                )
+            react_rate = nfine*(ioniz_rate + cx_rate_fine) + gamma_wall
 
         elif mesh_type == 'h2':
             react_rate = nfine*(sigmav_ion_hh(Tefine) + sigmav_h1s_h1s_hh(Tefine) + sigmav_h1s_h2s_hh(Tefine) + 0.1*sigmav_cx_hh(Tifine,Tifine)) + gamma_wall

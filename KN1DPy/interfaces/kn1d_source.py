@@ -38,10 +38,11 @@ class RuntimeParams(sources_runtime_params_lib.RuntimeParams):
   collisions_H_P_EL: bool
   collisions_H_P_CX: bool
   simple_charge_exchange: bool
+  cx_rate_hydhel: bool
 
 
 def calc_kn1d_lite(
-    x, mu, Ti, Te, n, vxi, incident_n0, energy_eV, mesh_size, grid_fctr, h2_h_el, h_h_el, h_p_el, h_p_cx, simple,
+    x, mu, Ti, Te, n, vxi, incident_n0, energy_eV, mesh_size, grid_fctr, h2_h_el, h_h_el, h_p_el, h_p_cx, simple, use_hydhel_cx=False,
 ) -> array_typing.FloatVectorCell:
   kn1d_config = {
       "kinetic_h": {
@@ -51,6 +52,7 @@ def calc_kn1d_lite(
           "extra_energy_bins_eV": [],
           "ci_test": False,
           "alpha_cx_test": False,
+          "cx_rate": "hydhel" if use_hydhel_cx else "janev",
       },
       "collisions": {
           "H2_H_EL": h2_h_el,
@@ -109,6 +111,7 @@ def calc_edge_neutrals_source(
       h_p_el=source_params.collisions_H_P_EL,
       h_p_cx=source_params.collisions_H_P_CX,
       simple=source_params.simple_charge_exchange,
+      use_hydhel_cx=source_params.cx_rate_hydhel,
   )
   return (result, )
 
@@ -136,6 +139,7 @@ class KN1DGasPuffSourceConfig(base.SourceModelBase):
   collisions_H_P_EL: Annotated[bool, torax_pydantic.JAX_STATIC] = True
   collisions_H_P_CX: Annotated[bool, torax_pydantic.JAX_STATIC] = True
   simple_charge_exchange: Annotated[bool, torax_pydantic.JAX_STATIC] = True
+  cx_rate: Annotated[Literal['janev', 'hydhel'], torax_pydantic.JAX_STATIC] = 'janev'
   mode: Annotated[
       sources_runtime_params_lib.Mode, torax_pydantic.JAX_STATIC
   ] = sources_runtime_params_lib.Mode.MODEL_BASED
@@ -164,6 +168,7 @@ class KN1DGasPuffSourceConfig(base.SourceModelBase):
         collisions_H_P_EL=self.collisions_H_P_EL,
         collisions_H_P_CX=self.collisions_H_P_CX,
         simple_charge_exchange=self.simple_charge_exchange,
+        cx_rate_hydhel=self.cx_rate == 'hydhel',
     )
 
   def build_source(self) -> gas_puff_source_lib.GasPuffSource:
