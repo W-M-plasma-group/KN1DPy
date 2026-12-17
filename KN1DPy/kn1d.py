@@ -21,6 +21,9 @@ from .utils import (
     get_config,
     interp_1d,
     sval,
+    VALID_CX_RATE_OPTIONS,
+    VALID_ELASTIC_RATE_OPTIONS,
+    VALID_H2_RATE_OPTIONS,
     VALID_RECOMB_RATE_OPTIONS,
 )
 
@@ -61,6 +64,7 @@ class KN1DResults:
 
 def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
          truncate = 1.0e-3, max_gen = 100,
+         max_iter = 50,
          compute_errors = 0, debrief = 0,
          Hdebug = 0, Hdebrief = 0,
          H2debug = 0, H2debrief = 0, interp_debug = 0, File=None,
@@ -116,6 +120,10 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
                 value in a subsequent iteration.
         max_gen : int, default=50
             Maximum number of collision generations to try including before giving up.
+        max_iter : int, default=50
+            Maximum number of outer fH/fH2 iterations before giving up. This guards against
+            the loop cycling between two nearly identical states without ever meeting
+            `truncate`. A warning is printed if the cap is reached.
 
     Returns
     -------
@@ -156,10 +164,37 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
 
     # --- Validate Config Options ---
 
-    valid_ion_rates = ['collrad', 'jh', 'janev', 'adas', 'amjuel']
+    valid_ion_rates = ['collrad', 'jh', 'janev', 'adas', 'amjuel', 'degas2']
+    valid_cx_rates = VALID_CX_RATE_OPTIONS
+    valid_h2_rates = VALID_H2_RATE_OPTIONS
+    valid_elastic_rates = VALID_ELASTIC_RATE_OPTIONS
     cfg_h, coll_h, cfg_h2, coll_h2 = convert_config_dict_to_dataclasses(config) if isinstance(config, dict) else convert_config_file_to_dataclasses(config_path or './config.toml')
     ion_rate_option = cfg_h.ion_rate
     recomb_rate_option = cfg_h.recomb_rate
+    if cfg_h.cx_rate not in valid_cx_rates:
+        raise ValueError(
+            prompt
+            + f"Invalid atomic CX rate option {cfg_h.cx_rate!r}; "
+            + f"expected one of {', '.join(valid_cx_rates)}."
+        )
+    if cfg_h2.h2_rate not in valid_h2_rates:
+        raise ValueError(
+            prompt
+            + f"Invalid H2 rate option {cfg_h2.h2_rate!r}; "
+            + f"expected one of {', '.join(valid_h2_rates)}."
+        )
+    if cfg_h.elastic_rate not in valid_elastic_rates:
+        raise ValueError(
+            prompt
+            + f"Invalid atomic elastic rate option {cfg_h.elastic_rate!r}; "
+            + f"expected one of {', '.join(valid_elastic_rates)}."
+        )
+    if cfg_h2.elastic_rate not in valid_elastic_rates:
+        raise ValueError(
+            prompt
+            + f"Invalid molecular elastic rate option {cfg_h2.elastic_rate!r}; "
+            + f"expected one of {', '.join(valid_elastic_rates)}."
+        )
     mesh_size_h2 = cfg_h2.mesh_size
     mesh_size_h = cfg_h.mesh_size
     grid_fctr_h2 = cfg_h2.grid_fctr
@@ -188,7 +223,10 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
     if GaugeH2 > 15.0:
         fctr_h2 = fctr_h2 * 15 / GaugeH2
 
-    kh2_mesh = KineticMesh('h2', mu, x, Ti, Te, n, PipeDia, E0 = Eneut, nv = nv_h2, fctr = fctr_h2)
+    kh2_mesh = KineticMesh(
+        'h2', mu, x, Ti, Te, n, PipeDia, E0=Eneut, nv=nv_h2,
+        fctr=fctr_h2, h2_rate=cfg_h2.h2_rate,
+    )
 
     # Determine optimized vr, vx grid for kinetic_h (atoms, A)
     E0_h = np.unique(extra_bins_h) if len(extra_bins_h) > 0 else np.array([0.0])
@@ -200,7 +238,11 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
     jh = Johnson_Hinnov()
 
     nv_h = mesh_size_h
-    kh_mesh = KineticMesh('h', mu, x, Ti, Te, n, PipeDia, jh=jh, E0=E0_h, nv=nv_h, fctr=fctr_h, ion_rate=ion_rate_option, cx_rate=cfg_h.cx_rate)
+    kh_mesh = KineticMesh(
+        'h', mu, x, Ti, Te, n, PipeDia, jh=jh, E0=E0_h, nv=nv_h,
+        fctr=fctr_h, ion_rate=ion_rate_option, cx_rate=cfg_h.cx_rate,
+        simple_cx=coll_h.SIMPLE_CX,
+    )
 
 
     # --- Initialize variables ---
@@ -418,6 +460,13 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
 
         if nDelta_nH2 <= truncate:
             # Stop Iteration
+            break
+
+        if counter >= max_iter:
+            print(
+                prompt + f'WARNING: fH/fH2 loop reached {max_iter} iterations without '
+                f'converging: nDelta_nH2 = {nDelta_nH2:.3e} (truncate = {truncate:.1e})'
+            )
             break
 
     # --- End Iteration ---

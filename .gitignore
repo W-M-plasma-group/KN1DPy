@@ -184,3 +184,5 @@ dev_files/
 # ADAS data files (downloaded on first use — not redistributable)
 KN1DPy/rates/adas/*.dat
 
+# DEGAS2 rate tables are licensed: generate locally with export_degas2_rates.py, never commit
+KN1DPy/rates/degas2/*.npz

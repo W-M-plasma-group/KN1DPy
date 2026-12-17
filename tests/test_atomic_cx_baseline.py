@@ -804,12 +804,13 @@ def test_cx_matrix_is_rebuilt_when_selected_rate_model_changes(monkeypatch):
 
 
 @pytest.mark.parametrize("simple", [False, True])
+@pytest.mark.parametrize("cx_rate_option", ["hydhel", "degas2"])
 def test_cached_cx_frequency_is_invalidated_when_rate_model_changes(
-    monkeypatch, simple
+    monkeypatch, simple, cx_rate_option
 ):
     solver, _, _, _ = _build_cx_solver(simple=simple)
     solver.nx = 1
-    solver.cx_rate_option = "hydhel"
+    solver.cx_rate_option = cx_rate_option
     solver._alpha_cx_rate_option = "janev"
     solver.Internal.Alpha_CX = np.ones((2, 2, 1))
     solver.Input = type(
@@ -843,7 +844,33 @@ def test_cached_cx_frequency_is_invalidated_when_rate_model_changes(
         np.zeros((2, 2, 1)),
     )
 
-    assert calls == ["hydhel"]
+    assert calls == [cx_rate_option]
+
+
+def test_degas2_full_cx_refreshes_cache_but_uses_janev_kernel(monkeypatch):
+    solver, vr, vx, _ = _build_cx_solver(simple=False)
+    _prepare_full_relative_velocity(solver, vr, vx)
+    monkeypatch.setattr(
+        kinetic_h_module,
+        "sigma_cx_h0",
+        lambda energy: np.full_like(energy, 1.0e-19),
+    )
+    solver._init_sig_cx()
+    janev_matrix = solver.Internal.SIG_CX.copy()
+    original_init = solver._init_sig_cx
+    calls = []
+
+    def record_init():
+        calls.append(solver.cx_rate_option)
+        original_init()
+
+    monkeypatch.setattr(solver, "_init_sig_cx", record_init)
+    solver.cx_rate_option = "degas2"
+    solver._compute_alpha_cx()
+
+    assert calls == ["degas2"]
+    assert solver._sig_cx_rate_option == "degas2"
+    np.testing.assert_array_equal(solver.Internal.SIG_CX, janev_matrix)
 
 
 def test_full_cx_particle_momentum_energy_legacy_baseline(monkeypatch):

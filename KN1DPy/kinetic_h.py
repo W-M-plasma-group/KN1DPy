@@ -18,6 +18,11 @@ from .rates.adas.adas_ionisation import acd_adas, scd_adas
 from .rates.amjuel.sigmav_ion_h0 import sigmav_ion_h0_amjuel
 from .rates.amjuel.sigmav_rec_h1s import sigmav_rec_h1s_amjuel
 from .rates.collrad.collrad_sigmav_ion_h0 import collrad_sigmav_ion_h0
+from .rates.degas2.degas2_rates import (
+    degas2_cx,
+    degas2_elastic_p_h,
+    degas2_ionize,
+)
 from .rates.janev.sigma_cx_h0 import sigma_cx_h0
 from .rates.janev.sigma_el_h_h import sigma_el_h_h
 from .rates.janev.sigma_el_h_hh import sigma_el_h_hh
@@ -37,6 +42,7 @@ from .utils import (
     KHCollisions,
     KHConfig,
     VALID_CX_RATE_OPTIONS,
+    VALID_ELASTIC_RATE_OPTIONS,
     VALID_RECOMB_RATE_OPTIONS,
     sval,
 )
@@ -185,6 +191,7 @@ class KineticH:
         self.ion_rate_option = config.ion_rate if isinstance(config, KHConfig) else 'adas'
         self.recomb_rate_option = config.recomb_rate if isinstance(config, KHConfig) else None
         self.cx_rate_option = config.cx_rate if isinstance(config, KHConfig) else 'janev'
+        self.elastic_rate_option = config.elastic_rate if isinstance(config, KHConfig) else 'janev'
         if self.cx_rate_option not in VALID_CX_RATE_OPTIONS:
             raise ValueError(
                 f"Invalid atomic CX rate option {self.cx_rate_option!r}; "
@@ -192,6 +199,11 @@ class KineticH:
             )
         self._sig_cx_rate_option = None
         self._alpha_cx_rate_option = None
+        if self.elastic_rate_option not in VALID_ELASTIC_RATE_OPTIONS:
+            raise ValueError(
+                f"Invalid elastic rate option {self.elastic_rate_option!r}; "
+                f"expected one of {', '.join(VALID_ELASTIC_RATE_OPTIONS)}."
+            )
         if (
             self.recomb_rate_option is not None
             and self.recomb_rate_option not in VALID_RECOMB_RATE_OPTIONS
@@ -996,6 +1008,8 @@ class KineticH:
             self.Internal.sigv[:,1] = scd_adas(self.mesh.ne, self.mesh.Te) # ADAS SCD, density-dependent
         elif self.ion_rate_option == "amjuel":
             self.Internal.sigv[:,1] = sigmav_ion_h0_amjuel(self.mesh.ne, self.mesh.Te)
+        elif self.ion_rate_option == "degas2":
+            self.Internal.sigv[:,1] = degas2_ionize(self.mesh.ne, self.mesh.Te) # DEGAS2 hionize5, density-dependent
         else:
             self.Internal.sigv[:,1] = sigmav_ion_h0(self.mesh.Te) # from Janev et al., up to 20keV
 
@@ -1106,7 +1120,9 @@ class KineticH:
             return sigma_v_cx_h0_hydhel(
                 self.Internal.v_v * self.vth
             ) / self.vth
-        if rate_option == 'janev':
+        if rate_option in ('janev', 'degas2'):
+            # DEGAS-2 provides a Maxwellian-averaged coefficient, not a raw
+            # cross section; its full-CX operator therefore retains Janev's kernel.
             energy = (
                 self.Internal.v_v2
                 * (0.5 * CONST.H_MASS * self.vth**2 / CONST.Q)
@@ -1171,8 +1187,9 @@ class KineticH:
         self._debrief_msg('Computing SIG_H_P', 1)
 
         # Compute sigma_H_P * v_v at all possible relative velocities
+        elastic_fn = degas2_elastic_p_h if self.elastic_rate_option == "degas2" else sigma_el_p_h
         _Sig = np.zeros((self.nvr*self.nvx*self.nvr*self.nvx,self.ntheta))
-        _Sig[:] = (self.Internal.v_v*sigma_el_p_h(self.Internal.v_v2*(0.5*CONST.H_MASS*(self.vth**2)/CONST.Q))).reshape(_Sig.shape, order='F')
+        _Sig[:] = (self.Internal.v_v*elastic_fn(self.Internal.v_v2*(0.5*CONST.H_MASS*(self.vth**2)/CONST.Q))).reshape(_Sig.shape, order='F')
 
         # Set SIG_H_P = vr' x vx_vx x Integral{v_v*sigma_H_P} over theta=0,
         #   2pi times differential velocity space element Vr'2pidVr'*dVx'
@@ -1297,7 +1314,7 @@ class KineticH:
         if self.Do_Alpha_CX_Test and cx_rate_option != 'janev':
             raise ValueError(
                 "alpha_cx_test currently compares Janev's simple and "
-                "full CX rates; disable it for HYDHEL."
+                "full CX rates; disable it for non-Janev CX."
             )
 
         if self.COLLISIONS.SIMPLE_CX:
@@ -1318,6 +1335,11 @@ class KineticH:
                 sigmav = sigmav_cx_h0_hydhel_h3(
                     temperature_ref[None, None, :],
                     beam_energy_ref,
+                )
+            elif cx_rate_option == 'degas2':
+                sigmav = degas2_cx(
+                    self.Internal.Ti_mu,
+                    self.Internal.ErelH_P,
                 )
             else:
                 # Option (B): Use Maxwellian weighted <sigma v>.

@@ -200,7 +200,8 @@ def kn1d_lite(
 
     kh_mesh = KineticMesh('h', mu, x, Ti, Te, n, np.zeros_like(x), jh=jh,
                           E0=E0, nv=cfg_h.mesh_size, fctr=cfg_h.grid_fctr,
-                          ion_rate=cfg_h.ion_rate, cx_rate=cfg_h.cx_rate)
+                          ion_rate=cfg_h.ion_rate, cx_rate=cfg_h.cx_rate,
+                          simple_cx=coll_h.SIMPLE_CX)
 
     vth = np.sqrt(2.0 * CONST.Q * kh_mesh.Tnorm / (mu * CONST.H_MASS))
     kh_differentials = VSpace_Differentials(kh_mesh.vr, kh_mesh.vx)

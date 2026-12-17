@@ -23,6 +23,9 @@ def test_atomic_config_dataclass_defaults():
     assert config.ci_test is False
     assert config.alpha_cx_test is False
     assert config.recomb_rate is None
+    assert config.cx_rate == "janev"
+    assert config.h2_rate == "janev"
+    assert config.elastic_rate == "janev"
     assert collisions.H_P_CX is False
     assert collisions.SIMPLE_CX is False
 
@@ -37,7 +40,9 @@ def test_missing_config_keys_use_verified_dataclass_defaults():
     assert collisions.SIMPLE_CX is False
 
 
-@pytest.mark.parametrize("ion_rate", ["adas", "jh", "janev", "collrad", "amjuel"])
+@pytest.mark.parametrize(
+    "ion_rate", ["adas", "jh", "janev", "collrad", "amjuel", "degas2"]
+)
 def test_valid_config_ionization_rate_is_propagated(ion_rate):
     config = {"kinetic_h": {"ion_rate": ion_rate}}
     kh_config, _, _, _ = convert_config_dict_to_dataclasses(config)
@@ -70,6 +75,7 @@ def test_direct_solver_config_fallback_is_adas():
         ("adas", "adas", "adas"),
         ("janev", "janev", "janev"),
         ("amjuel", "amjuel", "janev"),
+        ("degas2", "degas2", "janev"),
     ],
 )
 def test_solver_ionization_recombination_dispatch_is_exact(
@@ -113,6 +119,10 @@ def test_solver_ionization_recombination_dispatch_is_exact(
         amjuel_inputs["te"] = te.copy()
         return np.full(te.shape, 9.0)
 
+    def degas2(ne, te):
+        calls.append(("ionization", "degas2"))
+        return np.full(te.shape, 10.0)
+
     monkeypatch.setattr(
         kinetic_h_module, "collrad_sigmav_ion_h0", collrad
     )
@@ -121,6 +131,7 @@ def test_solver_ionization_recombination_dispatch_is_exact(
     monkeypatch.setattr(kinetic_h_module, "sigmav_ion_h0", janev_ion)
     monkeypatch.setattr(kinetic_h_module, "sigmav_rec_h1s", janev_rec)
     monkeypatch.setattr(kinetic_h_module, "sigmav_ion_h0_amjuel", amjuel)
+    monkeypatch.setattr(kinetic_h_module, "degas2_ionize", degas2)
 
     solver = KineticH.__new__(KineticH)
     solver.ion_rate_option = ion_rate
@@ -153,6 +164,11 @@ def test_solver_ionization_recombination_dispatch_is_exact(
         np.testing.assert_array_equal(solver.Internal.sigv[:, 2], [8.0, 8.0])
         np.testing.assert_array_equal(
             solver.Internal.Rec, solver.mesh.ne * 8.0 / solver.vth
+        )
+    if ion_rate == "degas2":
+        np.testing.assert_array_equal(solver.Internal.sigv[:, 1], [10.0, 10.0])
+        np.testing.assert_array_equal(
+            solver.Internal.alpha_ion, solver.mesh.ne * 10.0 / solver.vth
         )
 
 

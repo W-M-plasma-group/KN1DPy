@@ -29,7 +29,23 @@ from .rates.janev.sigmav_p_h1s_hh import sigmav_p_h1s_hh
 from .rates.janev.sigmav_p_h1s_hp import sigmav_p_h1s_hp
 from .rates.janev.sigmav_p_hn2_hp import sigmav_p_hn2_hp
 from .rates.janev.sigmav_p_p_hp import sigmav_p_p_hp
-from .utils import KH2Collisions, KHConfig, path_interp_2d, sval
+from .rates.degas2.degas2_rates import (
+    degas2_elastic_p_hh,
+    degas2_h2dis,
+    degas2_h2dision,
+    degas2_h2ion,
+    degas2_h2pdis,
+    degas2_h2pdision,
+    degas2_h2pdisrec,
+)
+from .utils import (
+    KH2Collisions,
+    KHConfig,
+    VALID_ELASTIC_RATE_OPTIONS,
+    VALID_H2_RATE_OPTIONS,
+    path_interp_2d,
+    sval,
+)
 
 
 @dataclass
@@ -188,6 +204,18 @@ class KineticH2:
         # Internal Debug switches
         self.CI_Test = config.ci_test if isinstance(config, KHConfig) else False
         self.Do_Alpha_CX_Test = config.alpha_cx_test if isinstance(config, KHConfig) else False
+        self.h2_rate_option = config.h2_rate if isinstance(config, KHConfig) else 'janev'
+        self.elastic_rate_option = config.elastic_rate if isinstance(config, KHConfig) else 'janev'
+        if self.h2_rate_option not in VALID_H2_RATE_OPTIONS:
+            raise ValueError(
+                f"Invalid H2 rate option {self.h2_rate_option!r}; "
+                f"expected one of {', '.join(VALID_H2_RATE_OPTIONS)}."
+            )
+        if self.elastic_rate_option not in VALID_ELASTIC_RATE_OPTIONS:
+            raise ValueError(
+                f"Invalid elastic rate option {self.elastic_rate_option!r}; "
+                f"expected one of {', '.join(VALID_ELASTIC_RATE_OPTIONS)}."
+            )
 
         # Run Settings
         self.sawada = sawada
@@ -1299,50 +1327,75 @@ class KineticH2:
         sigv = np.zeros((self.nx,11))
 
         # Reaction R1:  e + H2 -> e + H2(+) + e
-        sigv[:,1] = sigmav_ion_hh(self.mesh.Te)
-        if self.sawada:
-            sigv[:,1] = sigv[:,1] * 3.7 / 2.0
+        if self.h2_rate_option == "degas2":
+            sigv[:,1] = degas2_h2ion(self.mesh.ne, self.mesh.Te)
+        else:
+            sigv[:,1] = sigmav_ion_hh(self.mesh.Te)
+            if self.sawada:
+                sigv[:,1] = sigv[:,1] * 3.7 / 2.0
 
         # Reaction R2:  e + H2 -> H(1s) + H(1s)
-        sigv[:,2] = sigmav_h1s_h1s_hh(self.mesh.Te)
-        if self.sawada:
-            # Construct Table
-            Te_table = np.log([5,20,100])
-            Ne_table = np.log([1e14,1e17,1e18,1e19,1e20,1e21,1e22])
-            fctr_table = np.zeros((7, 3))
-            fctr_table[:,0] = np.array([2.2, 2.2, 2.1, 1.9, 1.2,  1.1,  1.05]) / 5.3
-            fctr_table[:,1] = np.array([5.1, 5.1, 4.3, 3.1, 1.5,  1.25, 1.25]) / 10.05
-            fctr_table[:,2] = np.array([1.3, 1.3, 1.1, 0.8, 0.38, 0.24, 0.22]) / 2.1
-            _Te = np.clip(self.mesh.Te, 5, 100)
-            _n = np.clip(self.mesh.ne, 1e14, 1e22)
-            fctr = path_interp_2d(fctr_table, Ne_table, Te_table, np.log(_n), np.log(_Te))
-            sigv[:,2] = (1.0 + fctr)*sigv[:,2]
+        # h2_rate_option == 'degas2': replace the combined R2+R3+R5+R6 contribution with DEGAS2's
+        # single effective (collisional-radiative) dissociation rate, in the R2 slot, and zero R3/R5/R6
+        # so they aren't double-counted -- that rate already includes the decay of dissociative
+        # excitation products back to the ground state, which R3/R5/R6 (as separate Janev channels)
+        # don't capture (see Doc/h2dis_jcr.html). The old ad hoc Sawada density correction below is
+        # skipped in that case too, since the DEGAS2 rate already has a proper density dependence.
+        if self.h2_rate_option == "degas2":
+            sigv[:,2] = degas2_h2dis(self.mesh.ne, self.mesh.Te)
+        else:
+            sigv[:,2] = sigmav_h1s_h1s_hh(self.mesh.Te)
+            if self.sawada:
+                # Construct Table
+                Te_table = np.log([5,20,100])
+                Ne_table = np.log([1e14,1e17,1e18,1e19,1e20,1e21,1e22])
+                fctr_table = np.zeros((7, 3))
+                fctr_table[:,0] = np.array([2.2, 2.2, 2.1, 1.9, 1.2,  1.1,  1.05]) / 5.3
+                fctr_table[:,1] = np.array([5.1, 5.1, 4.3, 3.1, 1.5,  1.25, 1.25]) / 10.05
+                fctr_table[:,2] = np.array([1.3, 1.3, 1.1, 0.8, 0.38, 0.24, 0.22]) / 2.1
+                _Te = np.clip(self.mesh.Te, 5, 100)
+                _n = np.clip(self.mesh.ne, 1e14, 1e22)
+                fctr = path_interp_2d(fctr_table, Ne_table, Te_table, np.log(_n), np.log(_Te))
+                sigv[:,2] = (1.0 + fctr)*sigv[:,2]
 
         # Reaction R3:  e + H2 -> e + H(1s) + H*(2s)
-        sigv[:,3] = sigmav_h1s_h2s_hh(self.mesh.Te)
+        sigv[:,3] = 0.0 if self.h2_rate_option == "degas2" else sigmav_h1s_h2s_hh(self.mesh.Te)
 
         # Reaction R4:  e + H2 -> e + p + H(1s)
-        sigv[:,4] = sigmav_p_h1s_hh(self.mesh.Te)
-        if self.sawada:
-            sigv[:,4] = sigv[:,4]*1.0/0.6
+        if self.h2_rate_option == "degas2":
+            sigv[:,4] = degas2_h2dision(self.mesh.ne, self.mesh.Te)
+        else:
+            sigv[:,4] = sigmav_p_h1s_hh(self.mesh.Te)
+            if self.sawada:
+                sigv[:,4] = sigv[:,4]*1.0/0.6
 
         # Reaction R5:  e + H2 -> e + H*(2p) + H*(2s)
-        sigv[:,5] = sigmav_h2p_h2s_hh(self.mesh.Te)
+        sigv[:,5] = 0.0 if self.h2_rate_option == "degas2" else sigmav_h2p_h2s_hh(self.mesh.Te)
 
         # Reaction R6:  e + H2 -> e + H(1s) + H*(n=3)
-        sigv[:,6] = sigmav_h1s_hn3_hh(self.mesh.Te)
+        sigv[:,6] = 0.0 if self.h2_rate_option == "degas2" else sigmav_h1s_hn3_hh(self.mesh.Te)
 
-        # Reaction R7:  e + H2(+) -> e + p + H(1s)
-        sigv[:,7] = sigmav_p_h1s_hp(self.mesh.Te)
+        # Reaction R7:  e + H2(+) -> e + p + H(1s). DEGAS2's h2pdis_jcr rate already includes R8's
+        # decayed contribution (see degas2_h2pdis docstring), so R8 is zeroed alongside it.
+        if self.h2_rate_option == "degas2":
+            sigv[:,7] = degas2_h2pdis(self.mesh.ne, self.mesh.Te)
+        else:
+            sigv[:,7] = sigmav_p_h1s_hp(self.mesh.Te)
 
         # Reaction R8:  e + H2(+) -> e + p + H*(n=2)
-        sigv[:,8] = sigmav_p_hn2_hp(self.mesh.Te)
+        sigv[:,8] = 0.0 if self.h2_rate_option == "degas2" else sigmav_p_hn2_hp(self.mesh.Te)
 
         # Reaction R9:  e + H2(+) -> e + p + p + e
-        sigv[:,9] = sigmav_p_p_hp(self.mesh.Te)
+        if self.h2_rate_option == "degas2":
+            sigv[:,9] = degas2_h2pdision(self.mesh.ne, self.mesh.Te)
+        else:
+            sigv[:,9] = sigmav_p_p_hp(self.mesh.Te)
 
         # Reaction R10:  e + H2(+) -> e + H(1s) + H*(n>=2)
-        sigv[:,10] = sigmav_h1s_hn_hp(self.mesh.Te)
+        if self.h2_rate_option == "degas2":
+            sigv[:,10] = degas2_h2pdisrec(self.mesh.ne, self.mesh.Te)
+        else:
+            sigv[:,10] = sigmav_h1s_hn_hp(self.mesh.Te)
 
         self.Internal.sigv = sigv
 
@@ -1469,8 +1522,9 @@ class KineticH2:
         self._debrief_msg('Computing SIG_H2_P', 1)
 
         # Compute sigma_H2_P * v_v at all possible relative velocities
+        elastic_fn = degas2_elastic_p_hh if self.elastic_rate_option == "degas2" else sigma_el_p_hh
         _Sig = np.zeros((self.nvr*self.nvx*self.nvr*self.nvx, self.ntheta))
-        _Sig[:] = (self.Internal.v_v*sigma_el_p_hh(self.Internal.v_v2*(0.5*CONST.H_MASS*(self.vth**2)/CONST.Q))).reshape(_Sig.shape, order='F')
+        _Sig[:] = (self.Internal.v_v*elastic_fn(self.Internal.v_v2*(0.5*CONST.H_MASS*(self.vth**2)/CONST.Q))).reshape(_Sig.shape, order='F')
 
         # Note: using H energy here for cross-section tabulated as p -> H2
 

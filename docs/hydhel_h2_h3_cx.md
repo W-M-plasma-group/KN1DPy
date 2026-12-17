@@ -341,7 +341,9 @@ temperature and minimum-speed energy are converted before applying the same
 0.1–20,100 eV solver convention. To preserve the existing mesh algorithm,
 this proxy still uses the minimum radial thermal speed and assumes zero
 plasma flow; it is a scalar-rate mesh estimate, not the full
-velocity-dependent CX operator. Molecular mesh rates are unchanged.
+velocity-dependent CX operator. HYDHEL itself does not alter molecular mesh
+rates; a separately selected `kinetic_h2.h2_rate = "degas2"` uses its own
+effective destruction rates in the molecular mesh estimates.
 
 No molecular CX, default model, Janev implementation, physical constant,
 regression reference, or collision-operator formulation was changed.

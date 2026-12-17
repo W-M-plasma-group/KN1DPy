@@ -11,6 +11,13 @@ from .rates.janev.sigmav_h1s_h2s_hh import sigmav_h1s_h2s_hh
 from .rates.janev.sigmav_ion_h0 import sigmav_ion_h0
 from .rates.janev.sigmav_ion_hh import sigmav_ion_hh
 from .rates.amjuel.sigmav_ion_h0 import sigmav_ion_h0_amjuel
+from .rates.degas2.degas2_rates import (
+    degas2_cx,
+    degas2_h2dis,
+    degas2_h2dision,
+    degas2_h2ion,
+    degas2_ionize,
+)
 from .rates.hydhel import (
     hydhel_reference_energy_ev,
     sigmav_cx_h0_hydhel_h3,
@@ -18,7 +25,12 @@ from .rates.hydhel import (
 from .rates.hydhel.h1_cx_h0_data import CROSS_SECTION_MASS_AMU
 from .rates.hydhel.sigma_cx_h0 import AMU_KG
 from .rates.johnson_hinnov.johnson_hinnov import Johnson_Hinnov
-from .utils import VALID_CX_RATE_OPTIONS, interp_1d, reverse
+from .utils import (
+    VALID_CX_RATE_OPTIONS,
+    VALID_H2_RATE_OPTIONS,
+    interp_1d,
+    reverse,
+)
 
 
 class KineticMesh:
@@ -64,15 +76,20 @@ class KineticMesh:
             fctr        : float    = 0.3,
             ion_rate    : str      = 'adas',
             cx_rate     : str      = 'janev',
+            h2_rate     : str      = 'janev',
+            simple_cx   : bool     = False,
         ):
         """Build the neutral spatial and velocity meshes.
 
-        For atomic hydrogen, ``ion_rate='adas'`` uses ADAS SCD and
-        ``ion_rate='amjuel'`` uses AMJUEL H.4 2.1.5 in both the initial and
-        refined ionization estimates. Both receive local electron density
-        in m^-3 and temperature in eV; the initial estimate uses the input
-        profiles, while the refined estimate uses interpolated profiles.
-        These options do not change molecular mesh rates.
+        For atomic hydrogen, ADAS, AMJUEL, and DEGAS-2 ionization coefficients
+        are used in both initial and refined estimates. The legacy initial
+        estimate for COLLRAD and Johnson-Hinnov remains Janev; their selected
+        coefficients are used in the refined estimate. Density-dependent
+        coefficients receive electron density in m^-3 and temperature in eV.
+        The molecular mesh uses the selected ``h2_rate`` for its destruction
+        estimate. A DEGAS-2 CX estimate is used only with simple CX; full CX
+        retains the Janev cross-section kernel because DEGAS-2 supplies only
+        a Maxwellian-averaged coefficient.
         """
 
         print("generating kinetic_" + mesh_type + "_mesh")
@@ -81,6 +98,11 @@ class KineticMesh:
             raise ValueError(
                 f"Invalid atomic CX rate option {cx_rate!r}; "
                 f"expected one of {', '.join(VALID_CX_RATE_OPTIONS)}."
+            )
+        if mesh_type == 'h2' and h2_rate not in VALID_H2_RATE_OPTIONS:
+            raise ValueError(
+                f"Invalid H2 rate option {h2_rate!r}; "
+                f"expected one of {', '.join(VALID_H2_RATE_OPTIONS)}."
             )
 
         if E0 is None:
@@ -102,6 +124,8 @@ class KineticMesh:
                 ioniz_rate = scd_adas(n, Te)
             elif ion_rate == 'amjuel':
                 ioniz_rate = sigmav_ion_h0_amjuel(n, Te)
+            elif ion_rate == 'degas2':
+                ioniz_rate = degas2_ionize(n, Te)
             else:
                 ioniz_rate = sigmav_ion_h0(Te)
             react_rate = n*ioniz_rate
@@ -110,7 +134,19 @@ class KineticMesh:
 
         elif mesh_type == 'h2':
             #Estimate total reaction rate for destruction of molecules and for interation with side walls
-            react_rate = n*sigmav_ion_hh(Te) + n*sigmav_h1s_h1s_hh(Te) + n*sigmav_h1s_h2s_hh(Te)
+            if h2_rate == 'degas2':
+                h2_loss_rate = (
+                    degas2_h2ion(n, Te)
+                    + degas2_h2dis(n, Te)
+                    + degas2_h2dision(n, Te)
+                )
+                react_rate = n*h2_loss_rate
+            else:
+                react_rate = (
+                    n*sigmav_ion_hh(Te)
+                    + n*sigmav_h1s_h1s_hh(Te)
+                    + n*sigmav_h1s_h2s_hh(Te)
+                )
             #directed random velocity of diatomic molecule
             v0 = np.sqrt(8.0*CONST.TWALL*CONST.Q / (np.pi*2*mu*CONST.H_MASS))
 
@@ -170,6 +206,8 @@ class KineticMesh:
                 ioniz_rate = scd_adas(nfine, Tefine)
             elif ion_rate_option == 'amjuel':
                 ioniz_rate = sigmav_ion_h0_amjuel(nfine, Tefine)
+            elif ion_rate_option == 'degas2':
+                ioniz_rate = degas2_ionize(nfine, Tefine)
             else:
                 ioniz_rate = sigmav_ion_h0(Tefine)
             if cx_rate == 'hydhel':
@@ -191,6 +229,11 @@ class KineticMesh:
                     temperature_ref,
                     np.full(xfine.shape, beam_energy_ref),
                 )
+            elif cx_rate == 'degas2' and simple_cx:
+                cx_rate_fine = degas2_cx(
+                    Tifine / mu,
+                    np.full(xfine.shape, minE0),
+                )
             else:
                 cx_rate_fine = sigmav_cx_h0(
                     Tifine,
@@ -199,7 +242,22 @@ class KineticMesh:
             react_rate = nfine*(ioniz_rate + cx_rate_fine) + gamma_wall
 
         elif mesh_type == 'h2':
-            react_rate = nfine*(sigmav_ion_hh(Tefine) + sigmav_h1s_h1s_hh(Tefine) + sigmav_h1s_h2s_hh(Tefine) + 0.1*sigmav_cx_hh(Tifine,Tifine)) + gamma_wall
+            if h2_rate == 'degas2':
+                h2_loss_rate = (
+                    degas2_h2ion(nfine, Tefine)
+                    + degas2_h2dis(nfine, Tefine)
+                    + degas2_h2dision(nfine, Tefine)
+                )
+                react_rate = nfine*(
+                    h2_loss_rate + 0.1*sigmav_cx_hh(Tifine, Tifine)
+                ) + gamma_wall
+            else:
+                react_rate = nfine*(
+                    sigmav_ion_hh(Tefine)
+                    + sigmav_h1s_h1s_hh(Tefine)
+                    + sigmav_h1s_h2s_hh(Tefine)
+                    + 0.1*sigmav_cx_hh(Tifine, Tifine)
+                ) + gamma_wall
 
         # Compute local maximum grid spacing dx_max = 2
         dx_max = np.minimum(fctr*0.8*(2*vth*min(vr)/react_rate), 0.02*fctr)

@@ -14,7 +14,9 @@ from scipy import interpolate
 # --- Configuration dataclasses ---
 
 VALID_RECOMB_RATE_OPTIONS = ("janev", "adas", "jh", "amjuel")
-VALID_CX_RATE_OPTIONS = ("janev", "hydhel")
+VALID_CX_RATE_OPTIONS = ("janev", "hydhel", "degas2")
+VALID_H2_RATE_OPTIONS = ("janev", "degas2")
+VALID_ELASTIC_RATE_OPTIONS = ("janev", "degas2")
 
 @dataclass
 class KHConfig:
@@ -27,6 +29,8 @@ class KHConfig:
     alpha_cx_test: bool = False
     recomb_rate: str | None = None
     cx_rate: str = 'janev'
+    h2_rate: str = 'janev'
+    elastic_rate: str = 'janev'
 
 @dataclass
 class KHCollisions:
@@ -135,14 +139,18 @@ def convert_config_dict_to_dataclasses(config: dict[str, Any] | None = None) -> 
     kh2_cfg_dict = config.get('kinetic_h2', {})
     coll_dict = config.get('collisions', {})
     kh_cfg = KHConfig(
-        kh_cfg_dict.get('mesh_size', 10),
-        kh_cfg_dict.get('grid_fctr', 0.3),
-        kh_cfg_dict.get('ion_rate', 'adas'),
-        np.atleast_1d(kh_cfg_dict.get('extra_energy_bins_eV', [])),
-        kh_cfg_dict.get('ci_test', False),
-        kh_cfg_dict.get('alpha_cx_test', False),
-        kh_cfg_dict.get('recomb_rate'),
-        kh_cfg_dict.get('cx_rate', 'janev'),
+        mesh_size=kh_cfg_dict.get('mesh_size', 10),
+        grid_fctr=kh_cfg_dict.get('grid_fctr', 0.3),
+        ion_rate=kh_cfg_dict.get('ion_rate', 'adas'),
+        extra_energy_bins_eV=np.atleast_1d(
+            kh_cfg_dict.get('extra_energy_bins_eV', [])
+        ),
+        ci_test=kh_cfg_dict.get('ci_test', False),
+        alpha_cx_test=kh_cfg_dict.get('alpha_cx_test', False),
+        recomb_rate=kh_cfg_dict.get('recomb_rate'),
+        cx_rate=kh_cfg_dict.get('cx_rate', 'janev'),
+        h2_rate=kh_cfg_dict.get('h2_rate', 'janev'),
+        elastic_rate=kh_cfg_dict.get('elastic_rate', 'janev'),
     )
     kh_coll = KHCollisions(
         coll_dict.get('H2_H_EL', False),
@@ -152,12 +160,17 @@ def convert_config_dict_to_dataclasses(config: dict[str, Any] | None = None) -> 
         coll_dict.get('SIMPLE_CX', False),
     )
     kh2_cfg = KHConfig(
-        kh2_cfg_dict.get('mesh_size', 10),
-        kh2_cfg_dict.get('grid_fctr', 0.3),
-        kh2_cfg_dict.get('ion_rate', 'adas'),
-        np.atleast_1d(kh2_cfg_dict.get('extra_energy_bins_eV', [])),
-        kh2_cfg_dict.get('ci_test', False),
-        kh2_cfg_dict.get('alpha_cx_test', False),
+        mesh_size=kh2_cfg_dict.get('mesh_size', 10),
+        grid_fctr=kh2_cfg_dict.get('grid_fctr', 0.3),
+        ion_rate=kh2_cfg_dict.get('ion_rate', 'adas'),
+        extra_energy_bins_eV=np.atleast_1d(
+            kh2_cfg_dict.get('extra_energy_bins_eV', [])
+        ),
+        ci_test=kh2_cfg_dict.get('ci_test', False),
+        alpha_cx_test=kh2_cfg_dict.get('alpha_cx_test', False),
+        cx_rate=kh2_cfg_dict.get('cx_rate', 'janev'),
+        h2_rate=kh2_cfg_dict.get('h2_rate', 'janev'),
+        elastic_rate=kh2_cfg_dict.get('elastic_rate', 'janev'),
     )
     kh2_coll = KH2Collisions(
         coll_dict.get('H2_H_EL', False),

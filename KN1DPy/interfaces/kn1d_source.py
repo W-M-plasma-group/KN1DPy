@@ -39,11 +39,23 @@ class RuntimeParams(sources_runtime_params_lib.RuntimeParams):
   collisions_H_P_CX: bool
   simple_charge_exchange: bool
   cx_rate_hydhel: bool
+  cx_rate_degas2: bool
+  elastic_rate_degas2: bool
 
 
 def calc_kn1d_lite(
-    x, mu, Ti, Te, n, vxi, incident_n0, energy_eV, mesh_size, grid_fctr, h2_h_el, h_h_el, h_p_el, h_p_cx, simple, use_hydhel_cx=False,
+    x, mu, Ti, Te, n, vxi, incident_n0, energy_eV, mesh_size, grid_fctr,
+    h2_h_el, h_h_el, h_p_el, h_p_cx, simple, use_hydhel_cx=False,
+    use_degas2_cx=False, use_degas2_elastic=False,
 ) -> array_typing.FloatVectorCell:
+  if use_hydhel_cx and use_degas2_cx:
+    raise ValueError("Select only one non-Janev atomic CX rate.")
+
+  cx_rate = (
+      "hydhel" if use_hydhel_cx
+      else "degas2" if use_degas2_cx
+      else "janev"
+  )
   kn1d_config = {
       "kinetic_h": {
           "mesh_size": int(mesh_size),
@@ -52,7 +64,8 @@ def calc_kn1d_lite(
           "extra_energy_bins_eV": [],
           "ci_test": False,
           "alpha_cx_test": False,
-          "cx_rate": "hydhel" if use_hydhel_cx else "janev",
+          "cx_rate": cx_rate,
+          "elastic_rate": "degas2" if use_degas2_elastic else "janev",
       },
       "collisions": {
           "H2_H_EL": h2_h_el,
@@ -112,6 +125,8 @@ def calc_edge_neutrals_source(
       h_p_cx=source_params.collisions_H_P_CX,
       simple=source_params.simple_charge_exchange,
       use_hydhel_cx=source_params.cx_rate_hydhel,
+      use_degas2_cx=source_params.cx_rate_degas2,
+      use_degas2_elastic=source_params.elastic_rate_degas2,
   )
   return (result, )
 
@@ -139,7 +154,8 @@ class KN1DGasPuffSourceConfig(base.SourceModelBase):
   collisions_H_P_EL: Annotated[bool, torax_pydantic.JAX_STATIC] = True
   collisions_H_P_CX: Annotated[bool, torax_pydantic.JAX_STATIC] = True
   simple_charge_exchange: Annotated[bool, torax_pydantic.JAX_STATIC] = True
-  cx_rate: Annotated[Literal['janev', 'hydhel'], torax_pydantic.JAX_STATIC] = 'janev'
+  cx_rate: Annotated[Literal['janev', 'hydhel', 'degas2'], torax_pydantic.JAX_STATIC] = 'janev'
+  elastic_rate: Annotated[Literal['janev', 'degas2'], torax_pydantic.JAX_STATIC] = 'janev'
   mode: Annotated[
       sources_runtime_params_lib.Mode, torax_pydantic.JAX_STATIC
   ] = sources_runtime_params_lib.Mode.MODEL_BASED
@@ -169,6 +185,8 @@ class KN1DGasPuffSourceConfig(base.SourceModelBase):
         collisions_H_P_CX=self.collisions_H_P_CX,
         simple_charge_exchange=self.simple_charge_exchange,
         cx_rate_hydhel=self.cx_rate == 'hydhel',
+        cx_rate_degas2=self.cx_rate == 'degas2',
+        elastic_rate_degas2=self.elastic_rate == 'degas2',
     )
 
   def build_source(self) -> gas_puff_source_lib.GasPuffSource:
