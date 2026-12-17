@@ -168,6 +168,10 @@ With `ion_rate = "amjuel"`, the kinetic hydrogen ionization operator and both at
 
 The AMJUEL recombination option uses D. Reiter's January 13, 2020 AMJUEL H.4 reaction 2.1.8 (effective hydrogenic recombination to H(1s), radiative plus three-body contributions; source reference [7], PDF p. 173 / printed p. 141). Its 9×9 natural-log polynomial uses electron temperature in eV, density scaled by `1e14 m^-3`, and coefficient order `[temperature_power, density_power]`; it returns `m^3/s`. The source fit range is `0.1–20,000 eV` and `1e14–1e22 m^-3`, with reported maximum and mean fit errors of 9.31% and 0.745%. Temperatures outside the inclusive fit range and nonfinite inputs, negative density, or nonpositive temperature are rejected. Densities below the fit range use the source-defined corona boundary; densities above it use the upper fit-boundary value. The function `sigmav_rec_h1s_amjuel` is also available for direct coefficient evaluation. In the kinetic solver, the selected coefficient enters the existing recombination operator as `ne * coefficient / vth`; selecting AMJUEL does not otherwise change the operator or recombination enablement.
 
+### Standalone HYDHEL H.1 charge-exchange cross section
+
+The independent evaluator `KN1DPy.rates.hydhel.sigma_cx_h0_hydhel` implements D. Reiter's HYDHEL H.1 reaction 3.1.8 (January 13, 2020): resonant p + H(1s) charge exchange. It returns `m^2`, applies the published low-energy, main (0.1–500,000 eV), and high-energy branches, and uses the source's `Mcross = 1 amu` convention. `sigma_v_cx_h0_hydhel` returns `sigma(g) * g` in `m^3/s` and handles the zero-speed limit without evaluating `log(0)`. These functions are standalone and are not connected to the kinetic solver or mesh. See [HYDHEL H.1 details](docs/hydhel_h1_cx.md) for coefficient provenance, H/D convention notes, Janev comparison, verification figures, and CSV results.
+
 ### `collisions`
 
 Each flag enables or disables a specific collision channel:
