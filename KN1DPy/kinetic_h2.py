@@ -892,14 +892,15 @@ class KineticH2:
             if self.COLLISIONS.SIMPLE_CX:
                 # Option (B): Compute charge exchange source with assumption that CX source neutrals have  molecular ion distribution function
                 # Eq.(2.11b)
-                for k in range(0, self.nx):
-                    Beta_CX[:,:,k] = self.Internal.fHp_hat[:,:,k]*np.sum(self.dvr_vol*((self.Internal.Alpha_CX[:,:,k]*fH2G[:,:,k]) @ self.dvx))
+                cell_volume = self.dvr_vol[:, None]*self.dvx[None, :]
+                total_cx_rate = np.sum(cell_volume[:, :, None]*self.Internal.Alpha_CX*fH2G, axis=(0, 1))
+                Beta_CX = self.Internal.fHp_hat*total_cx_rate
             else:
                 # Option (A): Compute charge exchange source using fH2 and vr x sigma x v_v at each velocity mesh point
                 # Eq.(2.11a)
-                for k in range(0, self.nx):
-                    Work = fH2G[:,:,k].reshape((self.nvr*self.nvx), order='F')
-                    Beta_CX[:,:,k] = nHP[k]*self.Internal.fHp_hat[:,:,k]*((self.Internal.SIG_CX @ Work).reshape((self.nvr,self.nvx), order='F'))
+                fH2G_columns = fH2G.reshape((self.nvr*self.nvx, self.nx), order='F')
+                SIG_CX_fH2G = (self.Internal.SIG_CX @ fH2G_columns).reshape((self.nvr, self.nvx, self.nx), order='F')
+                Beta_CX = nHP*self.Internal.fHp_hat*SIG_CX_fH2G
 
         return Beta_CX
 
@@ -1600,15 +1601,12 @@ class KineticH2:
 
             # Molecular Charge Exchange sink rate
             self.Internal.Alpha_CX = sigmav_cx_hh(THP_mu, self.Internal.EH2_P) / self.vth
-            for k in range(0, self.nx):
-                self.Internal.Alpha_CX[:,:,k] = self.Internal.Alpha_CX[:,:,k]*nHP[k]
+            self.Internal.Alpha_CX = self.Internal.Alpha_CX*nHP
 
         else:
             # Option (A): Compute SigmaV_CX from sigma directly via SIG_CX
-            self.Internal.Alpha_CX = np.zeros((self.nvr, self.nvx, self.nx))
-            for k in range(0, self.nx):
-                Work = (self.Internal.fHp_hat[:,:,k]*nHP[k]).reshape((self.nvr*self.nvx), order='F')
-                self.Internal.Alpha_CX[:,:,k] = (self.Internal.SIG_CX @ Work).reshape((self.nvr,self.nvx), order='F')
+            ion_columns = (nHP*self.Internal.fHp_hat).reshape((self.nvr*self.nvx, self.nx), order='F')
+            self.Internal.Alpha_CX = (self.Internal.SIG_CX @ ion_columns).reshape((self.nvr, self.nvx, self.nx), order='F')
 
             if self.Do_Alpha_CX_Test: # NOTE Not tested/implemented
                 Alpha_CX_Test = sigmav_cx_hh(THP_mu, self.Internal.EH2_P) / self.vth
