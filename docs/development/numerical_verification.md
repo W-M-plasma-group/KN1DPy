@@ -620,3 +620,7 @@ The density was evaluated at the solver's actual velocity-dependent state; the l
 ```
 
 The diagnostics and plots are generated under ignored `Results/` directories. Script compilation and execution passed. No production code, defaults, regression tolerances, remote references, or saved successful MAST-U runs were changed. The previous focused test baseline remains **221 passed**; no complete-suite rerun was needed for these analysis-only changes. Current GitHub synchronization and main-branch integration remain untouched.
+
+## Final ADAS-to-AMJUEL Comparison
+
+The direct B-to-C comparison is consolidated in [`adas_amjuel_atomic_comparison.md`](adas_amjuel_atomic_comparison.md). It reports all seven requested profiles, the locations and peak-scaled magnitudes of their largest differences, signed integrated values over pair-specific common domains, actual spatial/velocity grids, and the available simple/full CX context. Both B and C retain Janev CX; this is not HYDHEL CX validation. The figures, 500-point common-domain profile data, pairwise summary, and exact grid metadata remain in ignored `Results/atomic_hydrogen_pairwise_comparisons/`. These are post-processing results from saved runs only; no simulation was rerun.
