@@ -99,9 +99,11 @@ validation of those physical tables requires an authorized local export.
 
 ## Git state
 
-The merge is intentionally uncommitted and remains on local
-`velocity-moments`; there has been no push, rebase, or checkout of `main`.
-`MERGE_HEAD` is `73d5eb04b7565b4f0e05900b3b1f8d073469e005`. The recorded
-pre-merge tag remains the recovery point. The current worktree contains the
-merge resolution, integration tests, and documentation; generated Results
-outputs and licensed DEGAS-2 data are excluded.
+The merge was finalized locally in commit
+`b6aa19b463a4ec3dcef32da3538385d5ee5cf13c`, with parents
+`bdcbd870ab0d3bdacc4f56e5712b81160f0fc445` and
+`73d5eb04b7565b4f0e05900b3b1f8d073469e005`. The pre-merge tag remains the
+recovery point. After fetching, the branch is 30 commits ahead and 0 behind
+`origin/velocity-moments`, and 28 ahead and 0 behind `origin/main`. The
+worktree is clean. No push, rebase, or checkout of `main` occurred; generated
+Results outputs and licensed DEGAS-2 data are excluded.
