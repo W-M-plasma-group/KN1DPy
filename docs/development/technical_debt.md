@@ -325,6 +325,20 @@ Evidence classifications:
 - **Verification:** Asymmetric negative-direction tests failed before and pass after the change. Focused transport/robustness tests cover symmetric and asymmetric loss, both upstream directions, nonuniform spacing, zero loss and the equality boundary; full-suite results are recorded in the NUM-021 verification entry.
 - **Resolution commit:** NUM-021 guard correction checkpoint.
 
+### NUM-022: Atomic mesh proxy does not bound complete kinetic transport loss
+
+- **Date identified:** 2026-12-17
+- **Priority:** Medium
+- **Status:** Open; deferred numerical improvement. The existing kinetic guard remains authoritative and aborts when its transport condition is violated.
+- **Evidence classification:** Confirmed difference between the mesh-spacing estimate and the later velocity-dependent kinetic loss; no production transport step was allowed to proceed past a failed guard.
+- **Related verification requirements:** Atomic spatial mesh construction, reaction-model consistency, transport positivity, and spatial convergence. NUM-021 is resolved and is not reopened by this item.
+- **Production source locations:** Atomic mesh proxy in [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L157); complete atomic loss assembly in [`kinetic_h.py`](../../KN1DPy/kinetic_h.py#L776); authoritative two-direction spacing check in [`kinetic_h.py`](../../KN1DPy/kinetic_h.py#L1720).
+- **Evidence:** On the C-Mod example at the supplied H `grid_fctr=0.3`, the simple AMJUEL/HYDHEL, full Janev, and full AMJUEL/HYDHEL cases reach `dx/Max_dx` ratios of 1.043052, 1.031118, and 1.035406. The actual kinetic loss includes ionization, selected CX, H-P/H-H2/H-H elastic scattering, and wall loss; the mesh proxy estimates density-weighted ionization and a Maxwellian-averaged CX rate plus wall loss, then uses the minimum radial speed and a fixed safety/cap formula. At the limiting cells, H-P elastic contributions are 1.36–3.52e6 s^-1 and are absent from that atomic proxy. Runtime instrumentation confirms the selected atomic ionization and CX models are passed consistently to mesh construction and the kinetic operator. The historical guard failure mechanism is recorded at `fa86f8a`; NUM-021 did not introduce the current failures because the positive-velocity condition also fails.
+- **Potential consequences:** A model-aware mesh can still fail the complete transport-resolution condition and stop before solving. Treating the mesh proxy as a bound would misstate solver admissibility. Refinement to factors 0.2, 0.15, and 0.1 passes these three cases, but at 0.2 the maximum profile difference from 0.1 is 12.70–16.15%, so passing alone does not establish convergence.
+- **Proposed resolution:** Compare the estimator with the complete kinetic loss across supported atomic models and collision settings. Then assess a validated pre-solve refinement or estimator that provides a justified margin against the actual transport condition, without changing defaults or physical models until its cost, convergence, and model dependence are scientifically reviewed. Preserve the existing explicit guard failure.
+- **Closure criteria:** Demonstrate consistent estimator/guard behavior across representative profiles, rate models, and enabled loss channels; verify refinement and spatial/velocity convergence; quantify runtime and profile sensitivity; preserve the explicit guard and existing defaults unless separately approved.
+- **Resolution commit:** None.
+
 ## ARCH Issues
 
 ### ARCH-001: Particle mass is restricted to hydrogen/deuterium

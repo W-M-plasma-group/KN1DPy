@@ -570,3 +570,53 @@ Verification: **38 focused tests passed**; the complete `.venv` suite reported *
 - **Clipping comparison:** `scripts/assess_hydhel_simple_cx_clipping.py` uses the independently verified peak-centered H.1 Maxwellian integration. It evaluates \(T_i=0.3,0.5,1,5,10\) eV and physical beam energies 0, 0.01, 0.1, and 1 eV for both H and D, maps each to the 1-amu reference convention, and compares clipped H.3 with H.1 at the true unclipped beam energy. The maximum absolute differences over each beam set are 9.73%, 5.75%, 2.44%, 0.86%, and 0.74% for H, and 17.52%, 11.49%, 5.75%, 0.97%, and 0.86% for D, respectively; the maximum occurs at zero beam in every case. The H.3 source's reported maximum fit error has no stated domain, so these independent-fit differences do not establish an out-of-validity error. Full values and quadrature error estimates are in ignored `Results/hydhel_simple_cx_clipping/clipping_assessment.csv`.
 - **Range context:** The practical minimum physical plasma temperature used here is approximately 0.3 eV. A 300 K neutral population has \(k_BT\simeq0.0259\) eV, but neutral birth energy is not the operator's beam argument; \(E_b\) uses the instantaneous neutral velocity relative to local ion flow. No H.3 prediction for a room-temperature source population is claimed.
 - **Configuration and suite:** Selection is propagated through `kn1d`, `kn1d_lite`, and the TORAX-facing source config. The optional TORAX test is skipped because `chex`, JAX, and TORAX are absent from this `.venv` and are not core dependencies. Focused core tests: **148 passed**. Complete suite: **382 passed, 13 known failures, 17 warnings, 1 optional-integration skip**; the 13 failures and 17 warning identities match the prior baseline, and all 48 regression snapshots pass. The skipped integration test does not alter the core test or runtime dependency set.
+
+## A03 C-Mod Mesh-Spacing Failure Assessment and Direct Comparisons
+
+### Instrumented failure points
+
+- Added `scripts/assess_cmod_mesh_spacing_failures.py`. It reproduces the three failed C-Mod model/operator combinations with the original input, `mu=2`, collision flags, velocity grid and `grid_fctr=0.3`; a runtime subclass captures the arrays immediately before the unchanged production guard. It records both axial signs, each normalized loss and its physical rate `alpha*vth`, the offending spatial interval/endpoint, and exact solver/mesh model selectors. No production source, default or regression reference was changed.
+- The guard is in `KineticH._test_grid_spacing`, called after `_compute_collision_frequency` forms `alpha_c = ionization + enabled CX + H-P/H-H2/H-H elastic losses + wall loss`. For each nonzero axial velocity it requires `dx <= min(2*abs(vx)/alpha_c)` over velocity cells and both interval endpoints. Recombination is a source and is not included in this loss sum.
+- All three failures violate the positive direction as well as the negative direction. The limiting mirrored nodes have equal ratios to numerical precision, so NUM-021's added negative-direction check is not what exposes them. The original positive-only guard already detects the violation.
+
+| C-Mod run at H `grid_fctr=0.3` | Failing check | x interval / limiting endpoint (m) | `dx` / allowed `dx` (mm) | `dx/allowed` | `vx` (km/s) | `vr` (km/s) | Total loss (10^6 s^-1) |
+|---|---:|---|---:|---:|---:|---:|---:|
+| Simple AMJUEL/HYDHEL | 2 | `[0, 0.004987687]`, right | 4.98769 / 4.78182 | 1.043052 | +/-15.45163 | 498.4158 | 6.462656 |
+| Full Janev | 3 | `[0.002819656, 0.006832481]`, left | 4.01283 / 3.89172 | 1.031118 | +/-15.91305 | 530.7799 | 8.177899 |
+| Full AMJUEL/HYDHEL | 2 | `[0, 0.004987687]`, right | 4.98769 / 4.81713 | 1.035406 | +/-15.45163 | 498.4158 | 6.415287 |
+
+At those points, component frequencies (10^6 s^-1) are:
+
+| Run | Ionization | CX | H-P elastic | H-H2 elastic | H-H elastic | Wall |
+|---|---:|---:|---:|---:|---:|---:|
+| Simple AMJUEL/HYDHEL | 0.258416 | 4.770810 | 1.432799 | 0.000579 | 0.000052 | 0 |
+| Full Janev | 0.063032 | 4.591705 | 3.521438 | 0.000823 | 0.000900 | 0 |
+| Full AMJUEL/HYDHEL | 0.258416 | 4.795289 | 1.360937 | 0.000593 | 0.000052 | 0 |
+
+The density was evaluated at the solver's actual velocity-dependent state; the largest terms are the selected CX loss and H-P elastic scattering. Runtime capture confirms the corresponding selectors reached both atomic mesh creation and `KineticH`: simple HYDHEL uses AMJUEL ionization/recombination, HYDHEL CX and `SIMPLE_CX=True`; full Janev uses Janev for all three and `SIMPLE_CX=False`; full HYDHEL uses AMJUEL/HYDHEL and `SIMPLE_CX=False`. No model-propagation mismatch was found.
+
+### Mesh estimator, provenance, and controlled refinement
+
+- The atomic mesh estimator is not the later transport guard. It estimates `n*(ionization_rate + Maxwellian-averaged_CX_rate) + wall_loss`, then constructs `dx_max` using minimum radial speed, `0.8*grid_fctr`, and a `0.02*grid_fctr` cap. Its selected rates are model-aware, but it does not include the full velocity-dependent CX and elastic loss terms or use the local axial speed appearing in the guard. The sizeable omitted H-P elastic contributions above help explain why a mesh satisfying the proxy can narrowly fail the actual check; this is a mesh-estimator limitation, not evidence that dispatch is wrong.
+- Historical source at `fa86f8a` contains the same spacing exception and checked positive axial velocities only. The prior NUM-020 historical record reports a C-Mod `grid_fctr=0.3` run stopping at this guard. This establishes that the guard/failure mechanism predates the atomic-data integration; the old run is not an exact reproduction of all current model selectors and does not attribute the HYDHEL-specific rate magnitudes to the old code.
+- Repeating the three current cases while changing only the atomic H `grid_fctr` showed that **0.2, 0.15, and 0.1 all pass every audited spacing check**. At factor 0.2 the runs complete in 4–5 coupled iterations with final normalized H2 changes `2.77e-4`–`9.78e-4`. Atomic H spatial nodes at factors 0.2/0.15/0.1 are 79/104/155 for simple HYDHEL, 95/125/186 for full Janev, and 79/104/155 for full HYDHEL. H resolution remains 10x20 in velocity; the H2 resolution/configuration is unchanged. The full coordinate arrays and per-check histories are retained in ignored `Results/cmod_mesh_spacing_assessment/`.
+- Against the factor-0.1 solution, maximum common-domain peak-scaled differences at factor 0.2 are 12.77% for simple HYDHEL, 16.15% for full Janev, and 12.70% for full HYDHEL, all in signed atomic flux. At factor 0.15 they are 5.24%, 3.63%, and 5.20%, respectively. These profiles are coupled and peak-scaled, not local errors. Passing the guard and outer iteration criterion does **not** establish spatial convergence.
+- NUM-020 diagnostics on the refined successful runs find finite saved distributions, no negative integrated density points, positive integrated H/H2 densities, and no negative H2 distribution cells. Atomic H still has negative cells: minima range from -0.815% to -1.724% of the global absolute distribution peak; maximum negative particle-weight fractions are 2.02%–3.93%. These values are retained, not clipped. The captured warnings are the existing `interp_fvrvxx` support warnings at `max(Xa)` and, on finer meshes, `min(Vra)`, plus the `SIGMA_EL_HH_HH` viscosity-cross-section warning. No new warning identity was observed.
+
+**Assessment:** No production guard or algorithm correction is indicated. The original C-Mod H grid request `0.3` is insufficient for these three evaluated cases; refinement to 0.2 resolves the discrete guard but leaves material profile sensitivity through 0.2. Before claiming converged C-Mod model comparisons, carry out the agreed scientific spatial/velocity convergence review and choose a justified resolution. No default was changed; the three failed outputs are not used in any comparison.
+
+### Direct B-to-C and simple/full comparisons from saved outputs
+
+- Added `scripts/analyze_atomic_hydrogen_pairwise.py`. It reads only successful, converged archives in the existing combined-results directory; no successful MAST-U simulation was rerun. It generates 500-point common-domain profiles, signed peak-scaled difference CSVs, integrated common-domain changes, pair-specific grid metadata, and PNG/PDF profile and difference figures. Signed atomic flux, CX momentum, and CX energy are plotted on linear axes. Peak scaling is `(candidate-reference) / max(pair profile peak magnitudes)`, not local relative error.
+- Direct B-to-C comparisons are available for both CX operators on both devices. B and C both retain Janev CX; this is the ADAS-versus-AMJUEL ionization/recombination comparison, not an ADAS CX benchmark. In C-Mod the maximum profile differences are 24.15% (simple) and 24.02% (full), in atomic flux; CX momentum maxima are 20.85%/20.96% and energy maxima 18.53%/18.51%. In MAST-U the maximum is 11.38%/11.40% in ionization source; CX energy maxima are 9.87% and momentum maxima 7.64%/6.90%.
+- Direct simple/full comparisons are available for C-Mod B and C, and MAST-U A, B, C, and D. The largest common-domain differences are 17.16% in CX momentum and 16.67% in CX energy among C-Mod B/C pairs, and 20.79% in CX momentum and 16.08% in CX energy among MAST-U A-D pairs. C-Mod full A (Janev) did not complete; C-Mod simple and full D (HYDHEL) did not complete. No missing case is extrapolated.
+- The B-to-C meshes differ as recorded in `pair_grid_metadata.json`: C-Mod H x nodes 62 (ADAS) versus 59 (AMJUEL), with maxima 0.030194 m and 0.027840 m; MAST-U 206 versus 204, with maxima 0.714222 m and 0.706642 m. H velocity dimensions stay 10x20. Comparisons therefore include model-dependent mesh extent/grading and coupled-solver responses; not all differences are reaction-data-only. Exact signed profile/integral values and all grid dimensions are in ignored `Results/atomic_hydrogen_pairwise_comparisons/`.
+
+### Reproduction and verification
+
+```powershell
+.\.venv\Scripts\python.exe scripts\assess_cmod_mesh_spacing_failures.py --grid-factors 0.3 0.2 0.15 0.1
+.\.venv\Scripts\python.exe scripts\analyze_atomic_hydrogen_pairwise.py
+```
+
+The diagnostics and plots are generated under ignored `Results/` directories. Script compilation and execution passed. No production code, defaults, regression tolerances, remote references, or saved successful MAST-U runs were changed. The previous focused test baseline remains **221 passed**; no complete-suite rerun was needed for these analysis-only changes. Current GitHub synchronization and main-branch integration remain untouched.
