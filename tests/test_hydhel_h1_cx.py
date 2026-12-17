@@ -305,7 +305,7 @@ def test_h1_collision_kernel_rejects_negative_or_nonfinite_speeds(bad_speed):
         sigma_v_cx_h0_hydhel(bad_speed)
 
 
-def test_hydhel_package_exports_only_completed_h1_evaluators():
+def test_hydhel_package_exports_completed_h1_h2_and_h3_evaluators():
     from KN1DPy import rates
     import KN1DPy.rates.hydhel as hydhel
 
@@ -313,4 +313,6 @@ def test_hydhel_package_exports_only_completed_h1_evaluators():
     assert hydhel.__all__ == [
         "sigma_cx_h0_hydhel",
         "sigma_v_cx_h0_hydhel",
+        "sigmav_cx_h0_hydhel_h2",
+        "sigmav_cx_h0_hydhel_h3",
     ]

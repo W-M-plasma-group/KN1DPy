@@ -197,4 +197,6 @@ command was `.\.venv\Scripts\python.exe -m pytest -q`.
 - The database's one-amu laboratory-energy convention differs slightly from
   the legacy `H_MASS` energy mapping. This standalone task intentionally does
   not alter or adjudicate the existing solver convention.
-- H.2/H.3 rate evaluators and any solver integration are separate future work.
+- Standalone H.2/H.3 rate evaluators are now implemented and documented in
+  [`hydhel_h2_h3_cx.md`](hydhel_h2_h3_cx.md). Solver integration and the
+  isotope-to-database argument mapping remain separate future work.
