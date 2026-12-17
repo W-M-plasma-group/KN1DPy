@@ -26,7 +26,14 @@ from .rates.janev.sigmav_cx_h0 import sigmav_cx_h0
 from .rates.janev.sigmav_ion_h0 import sigmav_ion_h0
 from .rates.janev.sigmav_rec_h1s import sigmav_rec_h1s
 from .rates.johnson_hinnov.johnson_hinnov import Johnson_Hinnov
-from .utils import KHCollisions, KHConfig, VALID_RECOMB_RATE_OPTIONS, sval
+from .rates.hydhel import sigma_v_cx_h0_hydhel
+from .utils import (
+    KHCollisions,
+    KHConfig,
+    VALID_CX_RATE_OPTIONS,
+    VALID_RECOMB_RATE_OPTIONS,
+    sval,
+)
 
 
 @dataclass
@@ -171,6 +178,23 @@ class KineticH:
         self.original_H2_H_EL = self.COLLISIONS.H2_H_EL
         self.ion_rate_option = config.ion_rate if isinstance(config, KHConfig) else 'adas'
         self.recomb_rate_option = config.recomb_rate if isinstance(config, KHConfig) else None
+        self.cx_rate_option = config.cx_rate if isinstance(config, KHConfig) else 'janev'
+        if self.cx_rate_option not in VALID_CX_RATE_OPTIONS:
+            raise ValueError(
+                f"Invalid atomic CX rate option {self.cx_rate_option!r}; "
+                f"expected one of {', '.join(VALID_CX_RATE_OPTIONS)}."
+            )
+        if (
+            self.cx_rate_option == 'hydhel'
+            and self.COLLISIONS.H_P_CX
+            and self.COLLISIONS.SIMPLE_CX
+        ):
+            raise ValueError(
+                "HYDHEL simple CX is unavailable: H.3 has no source-established "
+                "low-beam-energy boundary treatment."
+            )
+        self._sig_cx_rate_option = None
+        self._alpha_cx_rate_option = None
         if (
             self.recomb_rate_option is not None
             and self.recomb_rate_option not in VALID_RECOMB_RATE_OPTIONS
@@ -1063,9 +1087,9 @@ class KineticH:
 
         self._debrief_msg('Computing SIG_CX', 1)
 
-        #	Compute sigma_cx * v_v at all possible relative velocities
+        # Compute the selected sigma*g kernel at all physical relative speeds.
         _Sig = np.zeros((self.nvr*self.nvx*self.nvr*self.nvx, self.ntheta))
-        _Sig[:] = (self.Internal.v_v*sigma_cx_h0(self.Internal.v_v2*(0.5*CONST.H_MASS*(self.vth**2)/CONST.Q))).reshape(_Sig.shape, order='F')
+        _Sig[:] = self._cx_kernel_normalized().reshape(_Sig.shape, order='F')
 
         #	Set SIG_CX = vr' x Integral{v_v*sigma_cx}
         #		over theta=0,2pi times differential velocity space element Vr'2pidVr'*dVx'
@@ -1073,8 +1097,28 @@ class KineticH:
         self.Internal.SIG_CX[:] = (self.Internal.Vr2pidVrdVx*((_Sig @ self.dtheta).reshape(self.Internal.Vr2pidVrdVx.shape, order='F'))).reshape(self.Internal.SIG_CX.shape, order='F')
 
         #	SIG_CX is now vr' * sigma_cx(v_v) * v_v (intergated over theta) for all possible ([vr,vx],[vr',vx'])
+        self._sig_cx_rate_option = getattr(self, 'cx_rate_option', 'janev')
 
         return
+
+
+    def _cx_kernel_normalized(self):
+        """Return sigma*g/vth, matching the normalized-velocity matrix."""
+        rate_option = getattr(self, 'cx_rate_option', 'janev')
+        if rate_option == 'hydhel':
+            return sigma_v_cx_h0_hydhel(
+                self.Internal.v_v * self.vth
+            ) / self.vth
+        if rate_option == 'janev':
+            energy = (
+                self.Internal.v_v2
+                * (0.5 * CONST.H_MASS * self.vth**2 / CONST.Q)
+            )
+            return self.Internal.v_v * sigma_cx_h0(energy)
+        raise ValueError(
+            f"Invalid atomic CX rate option {rate_option!r}; "
+            f"expected one of {', '.join(VALID_CX_RATE_OPTIONS)}."
+        )
 
 
     def _init_sig_h_h(self):
@@ -1179,7 +1223,14 @@ class KineticH:
         self._compute_sn(fSH)
 
         # Set up arrays for charge exchange and elastic collision computations, if needed
-        if ((self.Internal.Alpha_CX is None) | New_Molecular_Ions) and self.COLLISIONS.H_P_CX:
+        cx_model_changed = (
+            getattr(self, '_alpha_cx_rate_option', None)
+            != getattr(self, 'cx_rate_option', 'janev')
+        )
+        if (
+            ((self.Internal.Alpha_CX is None) | New_Molecular_Ions | cx_model_changed)
+            and self.COLLISIONS.H_P_CX
+        ):
             self._compute_alpha_cx()
         if ((self.Internal.Alpha_H_H2 is None) | New_fH2) and self.COLLISIONS.H2_H_EL:
             self._compute_alpha_h_h2(fH2)
@@ -1240,7 +1291,24 @@ class KineticH:
 
         self._debrief_msg('Computing Alpha_CX', 1)
 
+        cx_rate_option = getattr(self, 'cx_rate_option', 'janev')
+        if cx_rate_option not in VALID_CX_RATE_OPTIONS:
+            raise ValueError(
+                f"Invalid atomic CX rate option {cx_rate_option!r}; "
+                f"expected one of {', '.join(VALID_CX_RATE_OPTIONS)}."
+            )
+        if self.Do_Alpha_CX_Test and cx_rate_option != 'janev':
+            raise ValueError(
+                "alpha_cx_test currently compares Janev's simple and "
+                "full CX rates; disable it for HYDHEL."
+            )
+
         if self.COLLISIONS.SIMPLE_CX:
+            if cx_rate_option == 'hydhel':
+                raise ValueError(
+                    "HYDHEL simple CX is unavailable: H.3 has no "
+                    "source-established low-beam-energy boundary treatment."
+                )
             # Option (B): Use maxwellian weighted <sigma v>
 
             # Charge Exchange sink rate
@@ -1250,6 +1318,8 @@ class KineticH:
 
         else:
             # Option (A): Compute SigmaV_CX from sigma directly via SIG_CX
+            if getattr(self, '_sig_cx_rate_option', None) != cx_rate_option:
+                self._init_sig_cx()
             self.Internal.Alpha_CX = np.zeros((self.nvr,self.nvx,self.nx))
             for k in range(self.nx):
                 Work = (self.Internal.fi_hat[:,:,k]*self.Internal.ni[k]).reshape((self.nvr*self.nvx), order='F')
@@ -1261,6 +1331,7 @@ class KineticH:
                     Alpha_CX_Test[:,:,k] = Alpha_CX_Test[:,:,k]*self.Internal.ni[k]
                 print('Compare alpha_cx and alpha_cx_test')
 
+        self._alpha_cx_rate_option = cx_rate_option
         return
 
 
@@ -1403,7 +1474,7 @@ class KineticH:
             if self.COLLISIONS.H_P_CX: # P -> H charge exchange momentum transfer via full collision integral
                 print(self.prompt, 'Computing P -> H2 Charge Exchange Momentum Transfer')
                 _Sig = np.zeros((self.nvr*self.nvx*self.nvr*self.nvx,self.ntheta))
-                _Sig[:] = (self.Internal.v_v*sigma_cx_h0(self.Internal.v_v2*(0.5*CONST.H_MASS*(self.vth**2) / CONST.Q))).reshape(_Sig.shape, order='F')
+                _Sig[:] = self._cx_kernel_normalized().reshape(_Sig.shape, order='F')
                 SIG_VX_CX = np.zeros((self.nvr*self.nvx,self.nvr*self.nvx))
                 SIG_VX_CX[:] = (self.Internal.Vr2pidVrdVx*self.Internal.vx_vx*((_Sig @ self.dtheta).reshape(self.Internal.vx_vx.shape, order='F'))).reshape(SIG_VX_CX.shape, order='F')
                 alpha_vx_cx = np.zeros((self.nvr,self.nvx,self.nx))

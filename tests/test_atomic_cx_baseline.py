@@ -9,7 +9,11 @@ from KN1DPy.common.Kinetic_H import (
 )
 from KN1DPy.kinetic_h import CollisionType, KineticH
 from KN1DPy.make_dvr_dvx import VSpace_Differentials
-from KN1DPy.utils import KHCollisions
+from KN1DPy.utils import (
+    KHCollisions,
+    KHConfig,
+    convert_config_dict_to_dataclasses,
+)
 
 
 def _build_cx_solver(mu=1, ne=2.0e18, vth=100.0, simple=True):
@@ -39,6 +43,7 @@ def _build_cx_solver(mu=1, ne=2.0e18, vth=100.0, simple=True):
     solver.Internal.ni = np.array([ne])
     solver.Output = Kinetic_H_Output(nx)
     solver.COLLISIONS = KHCollisions(H_P_CX=True, SIMPLE_CX=simple)
+    solver.cx_rate_option = "janev"
     solver.Do_Alpha_CX_Test = False
     solver.mesh = type(
         "Mesh",
@@ -252,7 +257,8 @@ def test_full_cx_hydrogen_deuterium_relative_energy_convention(mu):
     assert np.isfinite(expected_vth)
 
 
-def test_full_cx_particle_conservation_density_factors(monkeypatch):
+@pytest.mark.parametrize("cx_rate_option", ["janev", "hydhel"])
+def test_full_cx_particle_conservation_density_factors(monkeypatch, cx_rate_option):
     ne = 4.0e18
     neutral_density = np.array([2.0e18])
     solver, vr, vx, differential = _build_cx_solver(
@@ -262,11 +268,13 @@ def test_full_cx_particle_conservation_density_factors(monkeypatch):
         simple=False,
     )
     _prepare_full_relative_velocity(solver, vr, vx)
-    monkeypatch.setattr(
-        kinetic_h_module,
-        "sigma_cx_h0",
-        lambda energy: np.full_like(energy, 1.0e-19),
-    )
+    solver.cx_rate_option = cx_rate_option
+    if cx_rate_option == "janev":
+        monkeypatch.setattr(
+            kinetic_h_module,
+            "sigma_cx_h0",
+            lambda energy: np.full_like(energy, 1.0e-19),
+        )
     solver._init_sig_cx()
     fH = np.ones((2, 2, 1))
     volume = np.sum(differential.dvr_vol[:, None] * differential.dvx[None, :])
@@ -288,7 +296,10 @@ def test_full_cx_particle_conservation_density_factors(monkeypatch):
     np.testing.assert_allclose(source, sink, rtol=2e-12)
 
 
-def test_full_cx_momentum_and_energy_transfer_baseline(monkeypatch):
+@pytest.mark.parametrize("cx_rate_option", ["janev", "hydhel"])
+def test_full_cx_momentum_and_energy_transfer_baseline(
+    monkeypatch, cx_rate_option
+):
     solver, vr, vx, differential = _build_cx_solver(
         mu=1,
         ne=2.0e18,
@@ -296,11 +307,13 @@ def test_full_cx_momentum_and_energy_transfer_baseline(monkeypatch):
         simple=False,
     )
     _prepare_full_relative_velocity(solver, vr, vx)
-    monkeypatch.setattr(
-        kinetic_h_module,
-        "sigma_cx_h0",
-        lambda energy: np.full_like(energy, 1.0e-19),
-    )
+    solver.cx_rate_option = cx_rate_option
+    if cx_rate_option == "janev":
+        monkeypatch.setattr(
+            kinetic_h_module,
+            "sigma_cx_h0",
+            lambda energy: np.full_like(energy, 1.0e-19),
+        )
     solver._init_sig_cx()
 
     neutral_density = np.array([1.0e18])
@@ -435,6 +448,234 @@ def test_simple_cx_particle_momentum_energy_legacy_baseline(monkeypatch):
     )
     np.testing.assert_allclose(solver.Output.RxHCX, np.zeros(1), rtol=0.0, atol=1e-30)
     np.testing.assert_allclose(solver.Output.EHCX, np.zeros(1), rtol=0.0, atol=1e-30)
+
+
+def test_atomic_cx_rate_configuration_defaults_and_selects_hydhel():
+    default_config, _, _, _ = convert_config_dict_to_dataclasses({})
+    hydhel_config, _, _, _ = convert_config_dict_to_dataclasses(
+        {"kinetic_h": {"cx_rate": "hydhel"}}
+    )
+
+    assert default_config.cx_rate == "janev"
+    assert hydhel_config.cx_rate == "hydhel"
+
+
+def test_invalid_atomic_cx_rate_option_is_rejected():
+    with pytest.raises(ValueError, match="Invalid atomic CX rate option"):
+        KineticH(
+            None,
+            1,
+            np.zeros(1),
+            np.zeros((1, 1)),
+            0.0,
+            config=KHConfig(cx_rate="unknown"),
+            coll_config=KHCollisions(H_P_CX=True),
+        )
+
+
+def test_hydhel_simple_cx_is_rejected_pending_h3_boundary_review():
+    with pytest.raises(ValueError, match="H.3.*low-beam-energy"):
+        KineticH(
+            None,
+            1,
+            np.zeros(1),
+            np.zeros((1, 1)),
+            0.0,
+            config=KHConfig(cx_rate="hydhel"),
+            coll_config=KHCollisions(H_P_CX=True, SIMPLE_CX=True),
+        )
+
+
+def test_janev_alpha_cx_diagnostic_is_rejected_for_hydhel():
+    solver, _, _, _ = _build_cx_solver(simple=False)
+    solver.cx_rate_option = "hydhel"
+    solver.Do_Alpha_CX_Test = True
+
+    with pytest.raises(ValueError, match="alpha_cx_test.*Janev"):
+        solver._compute_alpha_cx()
+
+
+def test_simple_cx_grid_energy_uses_neutral_velocity_relative_to_plasma():
+    solver, vr, vx, _ = _build_cx_solver(simple=True)
+    solver.vth = 1.0e6
+    solver.vxi = np.array([2.0e5])
+    solver.Internal = Kinetic_H_Internal()
+
+    solver._init_grid()
+
+    expected_energy = (
+        0.5
+        * CONST.H_MASS
+        * (
+            vr[:, None, None] ** 2
+            + (vx[None, :, None] - solver.vxi[0] / solver.vth) ** 2
+        )
+        * solver.vth**2
+        / CONST.Q
+    )
+    np.testing.assert_allclose(solver.Internal.ErelH_P, expected_energy)
+    assert not np.allclose(
+        solver.Internal.ErelH_P,
+        0.5 * CONST.H_MASS * solver.vth**2 * (
+            vr[:, None, None] ** 2 + vx[None, :, None] ** 2
+        ) / CONST.Q,
+    )
+
+
+def test_hydhel_full_cx_uses_zero_safe_physical_relative_speed_kernel(monkeypatch):
+    solver, vr, vx, _ = _build_cx_solver(
+        mu=2,
+        vth=80.0,
+        simple=False,
+    )
+    _prepare_full_relative_velocity(solver, vr, vx)
+    solver.cx_rate_option = "hydhel"
+    production_kernel = kinetic_h_module.sigma_v_cx_h0_hydhel
+    captured = {}
+
+    def capture_kernel(relative_speed):
+        captured["relative_speed"] = np.asarray(relative_speed).copy()
+        return production_kernel(relative_speed)
+
+    monkeypatch.setattr(
+        kinetic_h_module,
+        "sigma_v_cx_h0_hydhel",
+        capture_kernel,
+    )
+    solver._init_sig_cx()
+
+    relative_speed = captured["relative_speed"]
+    assert np.any(relative_speed == 0.0)
+    assert np.all(np.isfinite(solver.Internal.SIG_CX))
+    np.testing.assert_allclose(
+        relative_speed,
+        solver.Internal.v_v * solver.vth,
+        rtol=0.0,
+        atol=0.0,
+    )
+
+    expected_integrand = (
+        production_kernel(relative_speed) / solver.vth
+    ).reshape(
+        (
+            solver.nvr * solver.nvx * solver.nvr * solver.nvx,
+            solver.ntheta,
+        ),
+        order="F",
+    )
+    expected_matrix = (
+        solver.Internal.Vr2pidVrdVx
+        * (
+            (expected_integrand @ solver.dtheta).reshape(
+                solver.Internal.Vr2pidVrdVx.shape,
+                order="F",
+            )
+        )
+    ).reshape(solver.Internal.SIG_CX.shape, order="F")
+    np.testing.assert_allclose(
+        solver.Internal.SIG_CX,
+        expected_matrix,
+        rtol=1e-13,
+        atol=0.0,
+    )
+
+
+def test_hydhel_full_cx_reference_energy_scales_with_isotope_mass(monkeypatch):
+    atom_mass_unit_kg = 1.66053906660e-27
+    captured_speeds = []
+    production_kernel = kinetic_h_module.sigma_v_cx_h0_hydhel
+
+    def capture_kernel(relative_speed):
+        speeds = np.asarray(relative_speed).copy()
+        captured_speeds.append(speeds)
+        return production_kernel(relative_speed)
+
+    monkeypatch.setattr(
+        kinetic_h_module,
+        "sigma_v_cx_h0_hydhel",
+        capture_kernel,
+    )
+    for mu in (1, 2):
+        solver, vr, vx, _ = _build_cx_solver(mu=mu, simple=False)
+        solver.vth = np.sqrt(
+            2.0 * CONST.Q * 100.0 / (mu * CONST.H_MASS)
+        )
+        solver.cx_rate_option = "hydhel"
+        _prepare_full_relative_velocity(solver, vr, vx)
+        solver._init_sig_cx()
+
+    np.testing.assert_allclose(
+        captured_speeds[1],
+        captured_speeds[0] / np.sqrt(2.0),
+        rtol=2e-15,
+    )
+    energy_h = 0.5 * atom_mass_unit_kg * captured_speeds[0] ** 2 / CONST.Q
+    energy_d = 0.5 * atom_mass_unit_kg * captured_speeds[1] ** 2 / CONST.Q
+    np.testing.assert_allclose(energy_d, energy_h / 2.0, rtol=4e-15)
+
+
+def test_cx_matrix_is_rebuilt_when_selected_rate_model_changes(monkeypatch):
+    solver, vr, vx, _ = _build_cx_solver(simple=False)
+    _prepare_full_relative_velocity(solver, vr, vx)
+    monkeypatch.setattr(
+        kinetic_h_module,
+        "sigma_cx_h0",
+        lambda energy: np.full_like(energy, 1.0e-19),
+    )
+    solver._init_sig_cx()
+    janev_matrix = solver.Internal.SIG_CX.copy()
+
+    solver.cx_rate_option = "hydhel"
+    monkeypatch.setattr(
+        kinetic_h_module,
+        "sigma_v_cx_h0_hydhel",
+        lambda speed: np.full_like(speed, 2.0e-13),
+    )
+    solver._compute_alpha_cx()
+
+    assert solver._sig_cx_rate_option == "hydhel"
+    assert solver._alpha_cx_rate_option == "hydhel"
+    assert not np.array_equal(solver.Internal.SIG_CX, janev_matrix)
+
+
+def test_cached_cx_frequency_is_invalidated_when_rate_model_changes(monkeypatch):
+    solver, _, _, _ = _build_cx_solver(simple=False)
+    solver.nx = 1
+    solver.cx_rate_option = "hydhel"
+    solver._alpha_cx_rate_option = "janev"
+    solver.Internal.Alpha_CX = np.ones((2, 2, 1))
+    solver.Input = type(
+        "Input",
+        (),
+        {
+            "nHP_s": np.zeros(1),
+            "THP_s": np.ones(1),
+            "fH2_s": np.zeros((2, 2, 1)),
+            "fH_s": np.zeros((2, 2, 1)),
+        },
+    )()
+    solver.H2_Moments = type(
+        "Moments",
+        (),
+        {"nH2": None, "VxH2": None, "TH2": None},
+    )()
+    calls = []
+    monkeypatch.setattr(solver, "_compute_sn", lambda fSH: None)
+    monkeypatch.setattr(
+        solver,
+        "_compute_alpha_cx",
+        lambda: calls.append(solver.cx_rate_option),
+    )
+
+    solver._compute_dynamic_internals(
+        np.zeros((2, 2, 1)),
+        np.zeros((2, 2, 1)),
+        np.zeros(1),
+        np.ones(1),
+        np.zeros((2, 2, 1)),
+    )
+
+    assert calls == ["hydhel"]
 
 
 def test_full_cx_particle_momentum_energy_legacy_baseline(monkeypatch):

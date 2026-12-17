@@ -239,15 +239,67 @@ all values, including the high-drift cases omitted from the primary plots.
 They also record quadrature estimates, drift ratios, and the local-flow
 energy convention.
 
-Before any H/D solver mapping is approved:
+Remaining source and physical questions:
 
 - Establish the H.3 beam-energy reference mass and frame from authoritative
   database documentation or scientific review.
-- Confirm whether the p+H fits should be reused for deuterium and how the
-  existing `Ti/mu` and `H_MASS` velocity conventions map to the database
-  arguments.
 - Establish physically supported H.2/H.3 validity intervals and behavior
   outside them. Do not copy Janev's clipping limits without evidence.
 
-No kinetic operator, spatial mesh, physical constant, Janev routine, default
-model, or regression reference was changed.
+## Atomic solver integration status
+
+The optional `kinetic_h.cx_rate` configuration defaults to `"janev"` and
+accepts `"hydhel"`. With `"hydhel"` and the full atomic `H_P_CX` operator,
+the existing collision-matrix construction uses the H.1 kernel
+\(\sigma(g)g\) at physical relative speed \(g=v_{\rm th}v_v\). Dividing this
+kernel by \(v_{\rm th}\) preserves the matrix's normalized-velocity
+convention. H.1 maps speed to
+\(E_{\rm ref}=\tfrac12(1\ {\rm amu})g^2/e\), including its zero-speed limit.
+The Maxwellian ion distribution and the solver's momentum and energy
+calculations continue to use the physical isotope mass
+\(m_{\rm species}=\mu\,m_{\rm H}\); no second isotope multiplier is applied
+to H.1. Applying the hydrogen data to deuterium is an isotope-transfer
+approximation, not a deuterium-specific database fit.
+
+For a future H.3 simple-rate call, the database arguments implied by the
+accepted reference-mass convention are
+\[
+T_{\rm ref}=T_i\frac{1\ {\rm amu}}{\mu m_{\rm H}},\qquad
+E_{b,\rm ref}=\frac{(1\ {\rm amu})|\mathbf v_n-\mathbf U_i|^2}{2e}.
+\]
+With \(v_{\rm th}^2=2eT_{\rm norm}/(\mu m_{\rm H})\), the beam-energy
+argument can equivalently be computed from the normalized neutral-ion
+relative velocity. These relations avoid applying the isotope factor twice;
+the physical mass remains in the distribution and moments. The H.3
+temperature-mass and beam-energy conventions themselves are not explicit in
+the source, so this is a reviewed transfer convention rather than a source
+statement.
+
+The simple operator remains Janev-only for now. H.3 requires positive beam
+energy and has no source-published low-energy validity boundary. Direct
+evaluation against the zero-beam H.1 Maxwellian average shows H.2 differs by
+24.20% at \(T_p=0.1\) eV, 2.42% at 1 eV, 0.74% at 10 eV, and about 0.9% at
+2000 eV. H.3 at \(E_b=0.01\) eV differs from that zero-beam limit by thousands
+of percent in several low-temperature cases, while at \(10^{-6}\) eV the
+polynomial is not representable for representative temperatures. These
+finite-beam/zero-beam comparisons diagnose the boundary, not the H.3 fit
+error at nonzero energy. Consequently `cx_rate="hydhel"` with
+`SIMPLE_CX=true` is rejected rather than clipped, extrapolated, or silently
+replaced by H.2.
+
+For the existing C-Mod and MAST-U simple-CX meshes (\(\mu=2\), zero flow,
+10-point radial velocity grid), the proposed H.3 arguments range from
+\(T_{\rm ref}=2.56\)–164.39 eV and \(E_{b,\rm ref}=2.64\)–2941.02 eV for
+C-Mod, and \(T_{\rm ref}=4.96\)–282.18 eV and \(E_{b,\rm ref}=2.50\)–2590.92
+eV for MAST-U. In paired samples across each mesh, H.3 differs from the
+peak-resolved H.1 Maxwellian average by at most 0.86% and 1.04%,
+respectively. These example ranges and comparisons are not source-established
+validity limits and do not resolve behavior for other meshes or near-zero
+beam energies.
+
+Atomic spatial-mesh refinement still estimates CX with the Janev
+`sigmav_cx_h0` rate at its minimum-energy proxy. This heuristic does not
+switch when `cx_rate="hydhel"`; a model-consistent mesh estimate should be
+reviewed before integrated scientific verification. No mesh algorithm,
+physical constant, Janev routine, default, or regression reference was
+changed in this integration checkpoint.

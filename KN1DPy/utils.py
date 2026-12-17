@@ -14,6 +14,7 @@ from scipy import interpolate
 # --- Configuration dataclasses ---
 
 VALID_RECOMB_RATE_OPTIONS = ("janev", "adas", "jh", "amjuel")
+VALID_CX_RATE_OPTIONS = ("janev", "hydhel")
 
 @dataclass
 class KHConfig:
@@ -25,6 +26,7 @@ class KHConfig:
     ci_test: bool = False
     alpha_cx_test: bool = False
     recomb_rate: str | None = None
+    cx_rate: str = 'janev'
 
 @dataclass
 class KHCollisions:
@@ -140,6 +142,7 @@ def convert_config_dict_to_dataclasses(config: dict[str, Any] | None = None) -> 
         kh_cfg_dict.get('ci_test', False),
         kh_cfg_dict.get('alpha_cx_test', False),
         kh_cfg_dict.get('recomb_rate'),
+        kh_cfg_dict.get('cx_rate', 'janev'),
     )
     kh_coll = KHCollisions(
         coll_dict.get('H2_H_EL', False),

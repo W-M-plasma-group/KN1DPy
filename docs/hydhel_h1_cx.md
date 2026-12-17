@@ -75,9 +75,12 @@ the kinetic code derives relative energy with `H_MASS` and the repository's
 legacy eV constant. At a fixed relative speed, that convention gives an
 energy about 0.728% above the HYDHEL one-amu reference. The Janev function
 does not declare a separate reduced-mass argument. These conventions are
-recorded, not reconciled by changing Janev or the kinetic operators. Any
-future solver integration must explicitly establish how the cross-section
-reference energy maps onto the H/D velocity normalization.
+recorded; Janev's implementation remains unchanged. The HYDHEL solver call
+instead derives the reference energy from the physical
+relative speed, using the source's 1-amu mass. The solver's actual H/D mass
+continues to determine `vth` and the ion Maxwellian; transferring p-H data to
+D is therefore an equivalent-relative-velocity approximation. Janev's
+energy convention is unchanged.
 
 ## API behavior
 
@@ -109,8 +112,13 @@ exactly zero at \(g=0\), in \(\mathrm{m}^3\,\mathrm{s}^{-1}\). Scalar inputs
 return Python floats; array inputs preserve their shape. No energy clipping
 is used.
 
-This H.1 implementation is standalone. It is not selected by solver
-configuration, and no kinetic operator or spatial mesh uses it.
+The standalone evaluator is selected for the full atomic `H_P_CX` operator
+with `kinetic_h.cx_rate = "hydhel"`. The zero-speed `sigma(g)*g` helper keeps
+the full collision kernel finite without evaluating `0 * inf`. The simple
+operator remains Janev-only pending review of the H.3 low-energy boundary;
+the mesh refinement estimate also retains its Janev CX proxy. See
+[`hydhel_h2_h3_cx.md`](hydhel_h2_h3_cx.md) for the operator and boundary
+status.
 
 ## Numerical comparison
 
@@ -193,10 +201,11 @@ command was `.\.venv\Scripts\python.exe -m pytest -q`.
 ## Remaining questions
 
 - HYDHEL H.1 is specific to p-H. No deuterium-specific coefficient or
-  isotope-mass prescription is supplied by this entry.
-- The database's one-amu laboratory-energy convention differs slightly from
-  the legacy `H_MASS` energy mapping. This standalone task intentionally does
-  not alter or adjudicate the existing solver convention.
+  isotope-mass prescription is supplied by this entry; application to D is
+  an isotope-transfer approximation.
+- The atomic mesh refinement estimator still uses Janev's CX rate when the
+  HYDHEL full operator is selected. Assess a data-model-consistent mesh proxy
+  before integrated scientific verification.
 - Standalone H.2/H.3 rate evaluators are now implemented and documented in
-  [`hydhel_h2_h3_cx.md`](hydhel_h2_h3_cx.md). Solver integration and the
-  isotope-to-database argument mapping remain separate future work.
+  [`hydhel_h2_h3_cx.md`](hydhel_h2_h3_cx.md). H.3 reference conventions and
+  low-energy handling remain open for the simple operator.

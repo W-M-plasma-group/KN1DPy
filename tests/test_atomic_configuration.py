@@ -430,7 +430,7 @@ def test_simple_and_full_cx_selection(monkeypatch):
         solver.Internal.Alpha_CX,
         np.full((2, 2, 1), 4e-14 / 2.0 * 1.0e18),
     )
-
     solver.COLLISIONS = KHCollisions(H_P_CX=True, SIMPLE_CX=False)
+    solver._sig_cx_rate_option = "janev"
     solver._compute_alpha_cx()
     assert solver.Internal.Alpha_CX.shape == (2, 2, 1)
