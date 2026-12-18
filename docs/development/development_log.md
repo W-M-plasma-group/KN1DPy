@@ -487,3 +487,17 @@ This log records significant development decisions and checkpoints. New entries 
 - Reconciled conflicts in `kinetic_h.py` and `kn1d.py`, and semantically reviewed `utils.py` and `kinetic_h2.py`. Preserved AMJUEL/HYDHEL/Janev behavior, added the incoming DEGAS-2 dispatch and 50-iteration cap, retained Johnson–Hinnov package data, and propagated model selections to matching mesh estimates and supported interfaces.
 - Focused verification: **80 passed, 1 skipped**. Full suite: **397 passed, 13 known failures, 17 warnings, 1 skipped**, with no new failures or warnings against baseline. All **48 regression snapshots passed**. Optional TORAX runtime tests remain skipped because `chex` is unavailable; DEGAS-2 physical tables remain licensed and unavailable for coefficient-level validation.
 - Detailed incoming hashes, conflict decisions, verification, and limitations are recorded in [`main_integration_review.md`](main_integration_review.md). Finalized the local merge as `b6aa19b` with both parents preserved. After fetching, the branch is 30 ahead/0 behind `origin/velocity-moments` and 28 ahead/0 behind `origin/main`; the worktree is clean. No push, rebase, or `main` checkout occurred.
+
+## 2026-12-18: N01 - NUM-008 scientific review
+
+- Built on the private raw-projection seam and preliminary equal-normalization tests (400 passes versus 397 at the branch checkpoint). The physical-face oracle now covers ten geometries, reciprocal thermal-speed changes, partial retention, and exact versus center moments. It confirms a factor of two, not a missing normalization Jacobian.
+- End-to-end cancellation is conditional. A constant distribution on a small identical velocity domain retains the full factor of two in final density and energy. Elsewhere final normalization can hide truncation. Positive rescaling by two did not change compensation decisions in the tested cases; nonbinary scaling at a cutoff tie did.
+- Four converged coefficient pairs (including one explicitly refined control) showed zero differences across the saved scientific arrays. The unrefined C-Mod AMJUEL/HYDHEL pair hit the same NUM-022 guard twice. Both coefficient suites: 410 passed, 13 established failures, 17 warnings, one optional skip; all 48 snapshot arrays agreed exactly between coefficients.
+- [Quantitative assessment, reproduction commands and completion matrix](numerical_verification.md#num-008-cylindrical-remapping). The coefficient-only correction is approved and implemented. No change to reference data, support, compensation, density policy or `correct=0`. No commit, merge or push.
+
+## 2026-12-18: N01.3 - NUM-008 approved correction
+
+- Changed `_raw_velocity_projection` from a 2π default to π only. The private `overlap_factor` argument retains explicit 2π and π characterization options.
+- Updated direct oracle tests, compensation comparisons and 2π/π run drivers. Existing 48 regression references remain unchanged.
+- [NUM-008 assessment](numerical_verification.md#num-008-cylindrical-remapping) records the independent correction, counterexample and carry-forward issues.
+- Verification: 28 focused remapping/quadrature/moment/compensation tests pass; complete `.venv` suite is 411 passed, 13 known NUM-001/NUM-015 failures, 17 warnings and 1 optional skip. All 48 snapshots passed. The 2π legacy option remains private and explicit; no snapshot or production policy outside NUM-008 changed.

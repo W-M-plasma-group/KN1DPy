@@ -89,6 +89,25 @@ def _test_bounds(fb, test_bound : Bound, var_len, test_axis, iter_bound1 : Bound
             warn(f"Non-zero value of fb detected at max({var_name}) boundary", stacklevel=2)
 
 
+def _raw_velocity_projection(fa, mesh_a, mesh_b, *, overlap_factor=np.pi):
+    """Return projection on source x nodes before correction/rescaling (diagnostic seam)."""
+    v_scale = np.sqrt(mesh_b.Tnorm / mesh_a.Tnorm)
+    va = VSpace_Differentials(mesh_a.vr, mesh_a.vx)
+    vb = VSpace_Differentials(mesh_b.vr, mesh_b.vx)
+    rlo = np.maximum(v_scale*vb.vr_left_bound[:, None], va.vr_left_bound[None, :])
+    rhi = np.minimum(v_scale*vb.vr_right_bound[:, None], va.vr_right_bound[None, :])
+    xlo = np.maximum(v_scale*vb.vx_left_bound[:, None], va.vx_left_bound[None, :])
+    xhi = np.minimum(v_scale*vb.vx_right_bound[:, None], va.vx_right_bound[None, :])
+    # Keep the production expression and operation order as the default path.
+    overlap = overlap_factor*(rhi**2-rlo**2)[:, None, :, None]*(xhi-xlo)[None, :, None, :]
+    positive = (rhi > rlo)[:, None, :, None] & (xhi > xlo)[None, :, None, :]
+    denom = (vb.dvr_vol[:, None]*vb.dvx[None, :])[:, :, None, None]
+    weights = np.where(positive, overlap / denom, 0.0)
+    weights = np.reshape(weights, (mesh_b.vr.size*mesh_b.vx.size, mesh_a.vr.size*mesh_a.vx.size), order="F")
+    flat = np.reshape(fa, (mesh_a.vr.size*mesh_a.vx.size, mesh_a.x.size), order="F")
+    return weights @ flat
+
+
 def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh, do_warn=None, debug=False, correct=1):
     '''
     Interpolates distribution functions used by kinetic neutral procedures
@@ -144,33 +163,12 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh, do
     vdiff_b = VSpace_Differentials(mesh_b.vr, mesh_b.vx)
 
 
-    # --- Compute Weights ---
+    # --- Compute raw projection ---
 
     if debug:
         print(prompt+'computing new weight')
 
-    # NOTE Removed saving weights temporarily, re-implement later
-
-    # NOTE This is slightly more confusing than the original method, but should be more efficient
-    # Set area contributions to Weight array
-    # Get arrays of element-wise min/max values for vr and vx, comparing mesh_a and mesh_b
-    vr_min = np.maximum(v_scale*vdiff_b.vr_left_bound[:, np.newaxis, np.newaxis, np.newaxis],
-                                vdiff_a.vr_left_bound[np.newaxis, np.newaxis, :, np.newaxis])
-    vr_max = np.minimum(v_scale*vdiff_b.vr_right_bound[:, np.newaxis, np.newaxis, np.newaxis],
-                                vdiff_a.vr_right_bound[np.newaxis, np.newaxis, :, np.newaxis])
-
-    vx_min = np.maximum(v_scale*vdiff_b.vx_left_bound[np.newaxis, :, np.newaxis, np.newaxis],
-                                vdiff_a.vx_left_bound[np.newaxis, np.newaxis, np.newaxis, :])
-    vx_max = np.minimum(v_scale*vdiff_b.vx_right_bound[np.newaxis, :, np.newaxis, np.newaxis],
-                                vdiff_a.vx_right_bound[np.newaxis, np.newaxis, np.newaxis, :])
-
-    # Calculate weights
-    condition = (vr_max > vr_min) & (vx_max > vx_min)
-    weight_value = 2*np.pi*(vr_max**2 - vr_min**2)*(vx_max - vx_min) / (vdiff_b.dvr_vol[:, np.newaxis, np.newaxis, np.newaxis]*vdiff_b.dvx[np.newaxis, :, np.newaxis, np.newaxis])
-    weight = np.where(condition, weight_value, 0)
-
-    # Convert to 2D
-    weight = np.reshape(weight, (mesh_b.vr.size*mesh_b.vx.size, mesh_a.vr.size*mesh_a.vx.size), order = 'F')
+    fb_on_xa = _raw_velocity_projection(fa, mesh_a, mesh_b)
 
 
     # --- Correct fb so that it has the same Wx and E moments as fa ---
@@ -180,9 +178,6 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh, do
         # --- Compute Desired Moments ---
 
         # Determine fb distribution on mesh_a.x grid from weight array
-        fa_reshaped = np.reshape(fa, (mesh_a.vr.size*mesh_a.vx.size, mesh_a.x.size), order = 'F')
-        fb_on_xa = np.matmul(weight, fa_reshaped)
-
         #   Compute desired vx_moment and energy_moments of fb, but on the xa grid
         vx_moment_on_xa = np.zeros(mesh_a.x.size)
         energy_moment_on_xa = np.zeros(mesh_a.x.size)

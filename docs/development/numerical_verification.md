@@ -179,7 +179,7 @@ The following are historical profile-only-versus-legacy snapshot differences, no
 - **Verification requirements:** Identity remap should preserve distribution and moments to roundoff; resolution remap should conserve density, preserve positivity, maintain moments within the finite-grid/cutoff budget, and improve distribution accuracy; normalization remap should preserve the physical distribution on equivalent physical grids.
 - **Test location:** [`tests/numerics/test_mesh_remapping.py`](../../tests/numerics/test_mesh_remapping.py), shared with A6.
 - **Results:** The initial focused run on 2026-12-09 had **2 passed, 2 failed, 4 warnings**. The signed-zero limiter defect was corrected using a scale-aware accumulation bound for no-op moments and a guarded positivity scale. The focused compensation/remapping/Maxwellian moment suite now passes **15 tests**, including identity, equivalent-normalization, near-zero flow, genuine correction, positivity-limited correction, and shifted-Maxwellian caller coverage. Coarse-to-fine remapping still preserves density to roundoff, stays nonnegative, improves the piecewise-constant coarse reconstruction's distribution error, and meets the cutoff-derived moment error budget.
-- **Outstanding issues:** MAST-U/C-Mod `max(Xa)` and `min(Vra)` warnings indicate interpolation-support truncation, independent of the corrected limiter. Their independent moment impact remains unquantified. NUM-008 and NUM-009 remain separate hypotheses; NUM-011 and NUM-014 remain open.
+- **Follow-up:** See the [NUM-008 raw-to-final comparison](#num-008-cylindrical-remapping). The MAST-U/C-Mod `max(Xa)` and `min(Vra)` warnings test edge values, not omitted particle content. NUM-009, NUM-011 and NUM-014 are distinct from the overlap coefficient.
 - **Completion status:** The selected spatial interpolation, remapping, and moment-preservation tests pass. Broader support-boundary policies and other outstanding numerical issues remain open.
 
 ### C: Kinetic Transport
@@ -624,3 +624,102 @@ The diagnostics and plots are generated under ignored `Results/` directories. Sc
 ## Final ADAS-to-AMJUEL Comparison
 
 The direct B-to-C comparison is consolidated in [`adas_amjuel_atomic_comparison.md`](adas_amjuel_atomic_comparison.md). It reports all seven requested profiles, the locations and peak-scaled magnitudes of their largest differences, signed integrated values over pair-specific common domains, actual spatial/velocity grids, and the available simple/full CX context. Both B and C retain Janev CX; this is not HYDHEL CX validation. The figures, 500-point common-domain profile data, pairwise summary, and exact grid metadata remain in ignored `Results/atomic_hydrogen_pairwise_comparisons/`. These are post-processing results from saved runs only; no simulation was rerun.
+
+## NUM-008: Cylindrical remapping
+
+**Production status:** The approved correction is implemented. `_raw_velocity_projection` now defaults to π. The historical 2π coefficient remains available only as an explicit private `overlap_factor` diagnostic option. No thermal normalization, support, compensation, density policy or `correct=0` behavior was changed.
+
+### Geometry, normalization and moments (N01 §§3–6)
+
+Integrating `2πr dr dz` gives `π(r_hi²−r_lo²)(z_hi−z_lo)` on a positive intersection, zero otherwise. Both [IDL](../../IDL/interp_fvrvxx.pro#L161) and the [Python numerator](../../KN1DPy/interp_fvrvxx.py#L92) use twice this integral. The Python denominator is the destination's **normalized** annular volume. For `s = vth,b / vth,a`, its faces are scaled by `s` into source coordinates before intersection. For matching physical cells, the source-coordinate numerator is therefore `s³` times the destination volume (apart from the disputed factor). This is precisely the required transformation for `f(u) = vth³ F(vth u)`, not a missing Jacobian.
+
+The private seam returns the actual matrix product on **source x planes**, not a separate model of it. The public path uses this product for spatial interpolation before targeting center moments. A direct comparison to `fb_on_xa` captured from the unmodified `e4f2849` routine on nonaligned grids at `s=0.5,1,2` gave max absolute difference **0**. Preserve divide-before-mask ordering as in the checkpoint. The public `correct=0` result is still all zeros, not the raw projection. The velocity center bounds do not filter individual raw weights, but can reject an entire public call before projection (see NUM-011); `x_bound` does restrict spatial interpolation.
+
+The [independent oracle](../../scripts/num008_geometry.py) uses prescribed **physical faces**, piecewise-constant physical `F`, and physical destination volume before converting back to stored `f`. Neither faces nor expected moments are read from production helpers. The analytic hand checks include disjoint and touching intervals. Below: plane 0; densities in m⁻³. Cell errors compare `raw/2` with the destination-storage oracle. The [full geometry table](../../Results/num008_geometry/geometry.csv) gives both nonproportional planes, signed content errors and individual tolerances.
+
+| Destination | s | Source | Retained | Raw | Raw/2 | Max cell error | /oracle peak | Relative content error after halving |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Identical | 1 | 499.513 | 499.513 | 999.026 | 499.513 | 1.78e−15 | 1.18e−16 | 0 |
+| Nested | 1 | 499.513 | 499.513 | 999.026 | 499.513 | 1.78e−15 | 1.18e−16 | 1.14e−16 |
+| Nonaligned radial | 1 | 376.991 | 376.991 | 753.982 | 376.991 | 5.33e−15 | 3.95e−16 | 0 |
+| Nonaligned axial | 1 | 376.991 | 376.991 | 753.982 | 376.991 | 2.22e−15 | 1.85e−16 | 1.51e−16 |
+| Smaller | 1 | 376.991 | 100.040 | 200.080 | 100.040 | 3.55e−15 | 3.68e−16 | 1.42e−16 |
+| Larger | 1 | 376.991 | 376.991 | 753.982 | 376.991 | 1.78e−15 | 1.18e−16 | 0 |
+| Matching physical cells | 2 | 499.513 | 499.513 | 999.026 | 499.513 | 1.42e−14 | 1.18e−16 | 0 |
+| Partial physical domain | 2 | 376.991 | 100.040 | 200.080 | 100.040 | 2.84e−14 | 3.68e−16 | 1.42e−16 |
+| Matching physical cells | 0.5 | 499.513 | 499.513 | 999.026 | 499.513 | 2.22e−16 | 1.18e−16 | 0 |
+| Partial physical domain | 0.5 | 376.991 | 100.040 | 200.080 | 100.040 | 4.44e−16 | 3.68e−16 | 1.42e−16 |
+
+The raw content error before halving is **+100% of the content in the intersection**, not necessarily +100% of the complete source. Across 20 planes the maximum peak-scaled cell error after halving is 5.02e−16 and the maximum relative retained-content error is 5.03e−16. The reference budget is `256 ε = 5.68e−14` relative to the peak or retained total: a conservative float64 allowance for face arithmetic and summation over at most 32 cells, not a physical error tolerance. No additional raw geometry discrepancy was detected on these meshes.
+
+The [moment table](../../Results/num008_geometry/moments.csv) separates full and intersection-restricted source integrals, projected exact and center integrals, and implementation-minus-oracle differences. For hydrogen mass `m=H_MASS`, it lists `n`, `∫vz F d³v`, `m∫vz F d³v`, and `(m/2)∫v² F d³v` in SI. Exact cell averages use `(z0+z1)/2` and `(r0²+r1²)/2 + (z0²+z0 z1+z1²)/3`; the center rule instead evaluates the moment at the tabulated velocity. Even the correct projection changes exact momentum by up to +2.70% and exact energy by −3.76% to +8.34% relative to the retained source. Center energy is a further 2.29–10.15% below the projected exact energy on this matrix. These are **discretization effects**, not prefactor errors; conserving retained density does not conserve subcell moments.
+
+### Compensation and the public return value (§§7–8)
+
+For fixed per-particle targets the relevant scaling is **both** `f → c f` and `nb → c nb`. In exact arithmetic the current moments, their residuals and the NUM-016 accumulation bounds are unchanged. So are the normalized populations `f V / nb`, the strict relative `1e−6 × max(weight)` cutoff, zero mask, empty-second-radial-row negative allowance, sign choices, and positivity ratios `−correction/weight` for nonzero weights. The final multiplication by `nb` restores the amplitude. This is not a homogeneity claim for changing `f` alone with fixed `nb`, nor a bitwise guarantee at floating-point decision boundaries.
+
+The [compensation/path driver](../../scripts/num008_compensation_paths.py) ran 12 compensation cases at `c=1,0.5,2,1e−8,1e8`, including four saved NUM-020 slices and synthetic targets on both sides of the nonnegative feasibility boundary. A parent-enforced two-second deadline applies per job, outside the retry loop. The [results](../../Results/num008_overlap/compensation_paths.json) record initial/final density and target residuals, limiter scales, retries, zeroed cells, branch counts, negativity, warnings and timing. Selected observations:
+
+- At `c=0.5,2` the scale-adjusted distributions and limiter decisions matched the unit-amplitude results. No-op and genuine correction each took one call. One infeasible synthetic target took 11 limited steps before a twelfth call allowed negatives (`min s=0.04444`, negative density magnitude / input density 0.1516). No timeout in this matrix; this is not a bound on the production loop.
+- At the strict cutoff, decimal scaling changes rounding. A feasible constructed tie took two calls at `c=1` (first `s=0.0006644`), but one at `1e−8` and `1e8`; at `1e8` the normalized shape difference was 4.26e−6 of peak. Thus mathematical homogeneity need not hold numerically for arbitrary scale factors.
+- A target only 1.00e−12 above the exact lower energy bound was feasible, yet returned four negative cells in seven calls; the feasible near-upper case returned eight in eleven calls. A captured feasible `fHM` returned eight negative cells; `fH2A` and `fSHA` had targets **below** their exact lower bounds and returned signed outputs in one call. Feasibility is determined by the discrete hull, not by the legacy method's return code. `s=1` is not a certificate that the returned distribution is nonnegative, has the original density, or meets moments normalized by its **actual** density.
+
+A separate comparison of the **public function** changed only the raw numerator. Linear spatial interpolation preserved the factor of two. Before rescaling, boundary tests compare values to `do_warn × peak`, so the factor alone did not change their results. A nonpositive slice density skips compensation; without positive cells, rescaling is skipped. On identical, resolution-changing, partial-domain, mixed zero-plane and all-zero examples the final distributions, density, momentum, energy and negative contributions had max absolute difference **0**. Warnings and retry behavior agreed. For the partial-domain case at `x=0`, π gave `38.04768` source → `34.87419` raw retained → `34.87886` compensated → `38.04768` final m⁻³. Restoring missing domain content is distinct from cancelling 2π; the policy belongs to NUM-009.
+
+**Counterexample without underflow, negative cells, or optimizer failure.** Take a constant positive distribution on identical meshes with `0 ≤ vr ≤ 0.12` and `−0.12 ≤ vx ≤ 0.12` in normalized face coordinates. Their normalized volume is 0.01085734. The rescale guard compares an integrated slice density to the smallest positive *distribution value* over the output. Both paths fail `tot > min_tot`; neither rescales. In supported planes π returns 1 and 2π returns 2. The maximum final distribution, density and kinetic-energy differences were respectively **1**, **0.01085734 m⁻³**, and **2.03526e−23 J m⁻³** (100% of π). Physical axial momentum is zero by symmetry up to summation roundoff. The guard itself scales consistently here; it is the *absence* of rescaling, not a different branch choice, that exposes the raw error.
+
+The exact counterexample grid is synthesized from `vr` and `vx` centers with four radial cells and eight axial cells, face limits `vr = 0.12` and `vx = ±0.12`, source and destination grids identical, and `f = 1` in all three spatial planes. `Tnorm = 1`, so normalized and physical velocity scales coincide in this test. The destination cell volume is `0.010857344210806323` per stored density unit; the integrated source/destination particle content is therefore one unit in the symmetric sum, for every plane, rather than a floating-point near-zero value. The raw π projection sums to `0.010857344210806325`; the raw 2π projection sums to `0.021714688421612647`. Compensation starts with moments already represented by the grid and performs a no-op in each plane (`s = 1`, no limiter, no clipped cells, no negative values). The result has minimum distribution value `1` for π and `2` for 2π, while `tot = 0.010857344210806323` and `0.021714688421612647`, respectively.
+
+The rescale guard is `tot > min_tot`. It compares `min_tot` against the smallest *distribution value*, not against a fraction of the velocity-space volume. Here the threshold is `1` versus `0.010857344210806323`, or `2` versus `0.021714688421612647`; both conditions are false. The false condition is therefore primarily a threshold/guard design interaction with raw unit scaling. It is not triggered by compensation, a retry, the strict `1e-6` cutoff, positivity limiting, underflow or floating-point roundoff. The identical-grid geometry and its velocity scale are representable by the production mesh builder, but whether normal operating KineticMesh grids naturally reach this normalized-volume ordering remains unverified. It is a demonstrated numerical defect in the conditioning of the density-rescale guard, but the synthetic limiting-case production relevance is not established.
+
+For a spatially uniform positive distribution `f=c`, with all positive cells retained, `tot = cV` and `min_tot=c`, where `V` is the destination normalized velocity-space volume. Therefore `tot > min_tot` reduces exactly to `V>1`. This is a separate NUM-009 density-rescaling concern: the guard's threshold depends on velocity-space units and the numerical size of the minimum positive distribution value, while the counterexample's `V<1` prevents rescaling. Ordinary production grids commonly cover normalized velocity space beyond unity in normalized-radius/axial extent, so production relevance is not established, and NUM-009 is not corrected here.
+
+### Regression and representative simulations (§§9–10)
+
+The complete suite was run twice with identical inputs and threads. With the default 2π coefficient: **410 passed, 13 failed, 17 warnings, 1 optional integration skip**. With π: the same counts and identities, **410 passed, 13 failed, 17 warnings, 1 skip**. The failures are 12 NUM-001 velocity-grid validation cases and the NUM-015 energy-bin normalization assertion. No snapshot was updated. All 48 snapshots passed; the maximum snapshot budget fraction was 2.11e-9 and no coefficient comparison produced a nonzero array difference. The `pi` result also identified the skip as missing optional `chex` and retained all 17 warning identities.
+
+After the approved default correction, the focused remapping/moment set passed **28 tests** and the complete suite passed **411 tests**, with the same 13 known NUM-001/NUM-015 failures, 17 warning identities and one missing-`chex` skip. The added test is the direct characterization that the seam's π default equals the cylindrical oracle and explicit `2π` is the only historical-factor option. No snapshot file changed. The 48 individual regression snapshots were exercised as part of the suite and passed under their existing tolerances.
+
+Paired C-Mod and MAST-U runs covered the historical Janev model and AMJUEL/HYDHEL. The completed pairs used identical mesh, settings, initial conditions, reaction configuration and remap call counts. Their saved H/H2 grids, distributions, fluxes, transfer quantities, diagnostics and signed-moment arrays agreed bitwise (`max_abs = 0`, `peak_scaled = 0`). Iterations and warning counts matched. C-Mod Janev converged in five iterations; MAST-U Janev in four; MAST-U AMJUEL/HYDHEL in four. C-Mod AMJUEL/HYDHEL stopped in the existing NUM-022 mesh-spacing guard in both coefficient runs (H max spacing ratio 1.04305). A separate C-Mod grid-factor control converged in four iterations for both coefficients, with zero saved-field differences.
+
+### Scientific conclusion and carry-forward
+
+1. **Geometry:** Correct apart from the prefactor. The exact positive-overlap volume is π Δ(r²) Δvx.
+2. **Uniformity:** The factor-two discrepancy was uniform on 10 geometries and 20 spatial planes, for s=1, 2 and 0.5. It was also uniform across identical, nested, nonaligned and partial domains.
+3. **Jacobian:** Correct by source-level implementation; no additional Jacobian factor belongs in this operator.
+4. **Raw retention:** Raw particle content is two times the independent reference before division or downstream normalization.
+5. **Higher moments:** Projection truncation is a real partition/shape effect. Exact projected momentum differed up to 2.70% and energy -3.76% to +8.34% from common-domain source moments in the synthetic matrix. Center quadrature added 2.29–10.15% energy differences. These are not prefactor effects.
+6. **Scaling:** The compensation operator is homogeneous for `c f, c nb` in exact arithmetic and matched for scales 0.5 and 2. It also matched at 1e-8 and 1e8 after ratio-independent amplitude rescaling in most synthetic cases, but relative/no-op cutoffs can break bitwise homogeneity at extreme or cutoff-tied scales.
+7. **Cancellation:** A raw factor of two cancels when downstream compensation, rescaling and finite-domain policies linearly preserve the π/2π amplitude and the result is renormalized. Exact cancellation was observed on the tested public identity, resolution, partial, zero-plane and all-zero paths.
+8. **Failures:** Cancellation fails when the final rescale guard is not exercised, as demonstrated by a positive small-volume identical-grid counterexample; partial-domain rescaling also replaces missing-domain content rather than proving prefactor cancellation.
+9. **Simulations:** Changing 2π to π did not change any representative Janev or AMJUEL/HYDHEL output field, convergence, warnings or negative distribution metrics, aside from runtime differences.
+10. **Regression:** No snapshot, warning, failure or convergence change.
+11. **Recommendation:** Correct the prefactor. It is mathematically inconsistent and creates a raw conservation/counterexample dependency. Keep the change isolated: π only, then review NUM-009 policy separately and carry positivity/support findings forward.
+12. **Carry-forward:** NUM-009 owns truncation and density restoration; NUM-011 owns center-bound warnings and public-grid rejection versus face overlap; NUM-014 remains open for retry termination and infeasibility; NUM-020 owns positivity and realizability.
+
+### Completion matrix
+
+| Section | Status | Supporting evidence |
+|---|---|---|
+| 3 Preliminary review | Complete | Working seam/diff and independent trace to the checkpoint |
+| 4 Cylindrical oracle | Complete | `scripts/num008_geometry.py`, `Results/num008_geometry/geometry.csv`, remapping tests |
+| 5 Normalization Jacobian | Complete | s=0.5,1,2 geometry table; storage convention source/implementation |
+| 6 Density/momentum/energy | Complete | `Results/num008_geometry/moments.csv` |
+| 7 Compensation homogeneity | Complete | `scripts/num008_compensation_paths.py`, `Results/num008_overlap/compensation_paths.json` |
+| 8 2π vs π public paths | Complete | same path JSON and public counterexample |
+| 9 C-Mod/MAST-U simulations | Complete | `scripts/compare_num008_simulations.py`, `Results/num008_simulations/`, refined control |
+| 10 Default and π regressions | Complete | `Results/num008_regression/default.json`, `pi.json`, two pytest logs |
+| 11 Consolidated assessment | Complete | this section |
+| 12 Development records | Complete | this file, `technical_debt.md`, `development_log.md`; production and snapshots unchanged |
+
+Reproduction:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.num008_geometry
+.\.venv\Scripts\python.exe scripts\num008_compensation_paths.py
+.\.venv\Scripts\python.exe scripts\compare_num008_simulations.py
+.\.venv\Scripts\python.exe scripts\compare_num008_simulations.py --refined-control
+.\.venv\Scripts\python.exe -m scripts.num008_regression default
+.\.venv\Scripts\python.exe -m scripts.num008_regression pi
+.\.venv\Scripts\python.exe -m pytest -q
+```

@@ -2,12 +2,14 @@ from math import erf, exp, pi, sqrt
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from KN1DPy.common import constants as CONST
-from KN1DPy.interp_fvrvxx import interp_fvrvxx
+from KN1DPy.interp_fvrvxx import _raw_velocity_projection, interp_fvrvxx
 from KN1DPy.kinetic_h2 import KineticH2
 from KN1DPy.make_dvr_dvx import VSpace_Differentials
 from KN1DPy.utils import interp_1d
+from scripts import num008_geometry as geometry
 
 
 def _physical_axes(nvr, radial_limit, axial_limit, vth):
@@ -250,3 +252,68 @@ def test_normalization_remap_preserves_equivalent_physical_distribution():
             moments_b[name], moments_a[name], rtol=512 * np.finfo(float).eps, atol=0.0
         )
     assert np.all(remapped >= 0.0)
+
+
+def test_explicit_face_oracle_hand_volumes():
+    target = (0., 2., 0., 2.)
+    sources = [target, (1., 3., 0., 2.), (0., 2., 1., 3.),
+               (1., 3., 1., 3.), (3., 4., 0., 2.), (2., 3., 0., 2.)]
+    actual = [geometry.cell_integrals(geometry.intersect(source, target))[0] for source in sources]
+    np.testing.assert_allclose(actual, pi * np.array([8, 6, 4, 3, 0, 0]), atol=0.)
+
+
+def test_clipped_annulus_distinguishes_retained_projected_and_center_moments():
+    # F=1 in [1,2] x [0,1]; intersect with [0,1.5] x [-1,0.5] (SI).
+    source = geometry.Grid(np.array([1.5]), np.array([.5]), np.array([1., 2.]), np.array([0., 1.]))
+    dest = geometry.Grid(np.array([.75]), np.array([-.25]), np.array([0., 1.5]), np.array([-1., .5]))
+    source_f = np.ones((1, 1, 1))
+    projected = geometry.face_projection(source, dest, source_f)
+    np.testing.assert_allclose(projected, 5/27, rtol=geometry.RTOL, atol=0.)
+    retained = 5*pi/8
+    for actual, n, mean_z, mean_speed2 in (
+        (geometry.integrate(source, source_f), 3*pi, .5, 2.5 + 1/3),
+        (geometry.integrate(source, source_f, domain=(0., 1.5, -1., .5)), retained, .25, 13/8 + 1/12),
+        (geometry.integrate(dest, projected), retained, -.25, 9/8 + .25),
+        (geometry.integrate(dest, projected, discrete=True), retained, -.25, .75**2 + .25**2),
+    ):
+        expected = n * np.array([1., mean_z, CONST.H_MASS * mean_z, .5 * CONST.H_MASS * mean_speed2])
+        np.testing.assert_allclose(actual[:, 0], expected, rtol=geometry.RTOL, atol=0.)
+
+
+@pytest.mark.parametrize('case', geometry.CASES)
+def test_physical_projection_and_retention(case):
+    dest, s = geometry.CASES[case]
+    fa = geometry.source_values(case)
+    source_f = fa / geometry.VTH_A**3
+    reference = geometry.face_projection(geometry.SOURCE, dest, source_f)
+    vth_b = s * geometry.VTH_A
+    actual = geometry.raw_projection(fa, dest, s)
+    np.testing.assert_allclose(actual, reference * vth_b**3, rtol=geometry.RTOL,
+                               atol=geometry.RTOL * np.max(reference * vth_b**3))
+    if dest is geometry.SOURCE:
+        np.testing.assert_allclose(actual, s**3 * fa, rtol=geometry.RTOL, atol=0.)
+    common = (dest.rf[0], dest.rf[-1], dest.zf[0], dest.zf[-1])
+    expected_density = geometry.integrate(geometry.SOURCE, source_f, domain=common)[0]
+    observed_density = geometry.integrate(dest, actual / vth_b**3)[0]
+    np.testing.assert_allclose(observed_density, expected_density, rtol=geometry.RTOL, atol=0.)
+
+
+def test_raw_projection_default_is_pi_and_legacy_option_is_two_pi():
+    source = SimpleNamespace(
+        vr=np.array([0.5, 1.5]),
+        vx=np.array([-1.5, -0.5, 0.5, 1.5]),
+        x=np.array([0.0]),
+        Tnorm=1.0,
+    )
+    fa = np.ones((2, 4, 1))
+    corrected = _raw_velocity_projection(fa, source, source)
+    legacy = _raw_velocity_projection(fa, source, source, overlap_factor=2*pi)
+    np.testing.assert_allclose(legacy, 2.0*corrected, rtol=32*np.finfo(float).eps, atol=0.0)
+
+
+def test_correct_zero_disables_public_projection():
+    x = np.array([0.0, 0.5, 1.0])
+    mesh, _ = _mesh(4, 2.0, 4.0e4, 4.0e4, x)
+    f = np.ones((mesh.vr.size, mesh.vx.size, mesh.x.size))
+    actual = interp_fvrvxx(f, mesh, mesh, correct=0)
+    assert np.count_nonzero(actual) == 0

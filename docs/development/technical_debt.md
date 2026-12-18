@@ -110,17 +110,18 @@ Evidence classifications:
 - **Closure criteria:** Document a verified range of cases and error bounds using adopted criteria, or implement and verify an improved cutoff policy.
 - **Resolution commit:** None.
 
-### NUM-008: Remapping overlap factor may be inconsistent with cylindrical cell measure
+### NUM-008: Raw cylindrical remapping overlap coefficient
 
 - **Date identified:** 2026-12-09
 - **Priority:** High
-- **Status:** Open; pending independent overlap verification.
-- **Evidence classification:** Suspected defect requiring verification.
-- **Production source location:** [`interp_fvrvxx.py`](../../KN1DPy/interp_fvrvxx.py#L169); cylindrical cell measure in [`make_dvr_dvx.py`](../../KN1DPy/make_dvr_dvx.py#L57).
+- **Status:** Resolved in the production overlap seam; scientific review and correction completed.
+- **Evidence classification:** Independent analytic integral and controlled numerical comparisons. See the [NUM-008 assessment](numerical_verification.md#num-008-cylindrical-remapping).
+- **Production source location:** [`_raw_velocity_projection`](../../KN1DPy/interp_fvrvxx.py#L92); [destination annular measure](../../KN1DPy/make_dvr_dvx.py#L57); [legacy IDL numerator](../../IDL/interp_fvrvxx.pro#L161).
 - **Related verification requirements:** B interpolation and distribution remapping; A3 quadrature.
-- **Description and evidence:** The overlap weight expression uses `2*pi*(vr_max**2-vr_min**2)*Δvx`, while the destination annular weight is `pi*(r_right**2-r_left**2)`. This is a source-level factor difference. Its effect on remapped quantities has not been isolated; later density correction may alter or mask a global scaling difference.
-- **Potential consequences:** Remapped density or moments may be mis-scaled or distorted.
-- **Proposed resolution:** Derive overlap weights independently for annular cells and test an uncorrected remap before density/moment corrections.
+- **Description and evidence:** Integrating `2πr dr dvx` over an intersection gives `π(r_hi²−r_lo²) Δvx`, not `2π(r_hi²−r_lo²) Δvx`. The stored distribution is per normalized velocity volume: the use of scaled destination faces already supplies the cubic coordinate Jacobian. Do not add another thermal-speed factor.
+- **Production resolution:** `_raw_velocity_projection` now defaults to `π`, while retaining `overlap_factor=2π` as a private, explicit historical diagnostic option. Both [IDL](../../IDL/interp_fvrvxx.pro#L161) and the original Python implementation used `2π`.
+- **Potential consequences:** The raw intermediate is wrong even when the final distribution agrees. Cancellation requires downstream operations to preserve the relative scaling and to apply density normalization.
+- **Resolution:** Change only the private seam and public default numerator coefficient to π. Explicit 2π remains available for historical characterization. Do not bundle support, density policy, moment feasibility, or positivity changes.
 - **Closure criteria:** Independent overlap-volume cases establish exact cell contributions and conservation behavior; any discrepancy is resolved and documented.
 - **Resolution commit:** None.
 
@@ -128,11 +129,11 @@ Evidence classifications:
 
 - **Date identified:** 2026-12-09
 - **Priority:** High
-- **Status:** Open; pending remap isolation.
-- **Evidence classification:** Suspected defect requiring verification.
+- **Status:** Open; behavior isolated, conservation/support policy undecided.
+- **Evidence classification:** Confirmed masking of a raw coefficient error and restoration of truncated content, not a conclusion that matching full source density is always undesirable.
 - **Production source location:** [`interp_fvrvxx.py`](../../KN1DPy/interp_fvrvxx.py#L248), [`interp_fvrvxx.py`](../../KN1DPy/interp_fvrvxx.py#L257).
 - **Related verification requirements:** B interpolation and distribution remapping; A3 quadrature; A4 moments.
-- **Description and evidence:** After projection/correction, the code interpolates source density and rescales destination distributions. This can enforce density agreement while concealing errors in local overlap projection, shape, or other moments. No specific concealed error has been demonstrated.
+- **Description and evidence:** After projection/correction, the code interpolates source density and rescales destination distributions. This can enforce density agreement while concealing errors in local overlap projection, shape, or other moments. In the [NUM-008 partial-domain comparison](numerical_verification.md#num-008-cylindrical-remapping), the π projection retained 34.8742 of 38.0477 m⁻³ at the first source plane; the final density returned to 38.0477. Conversely, even on an identical grid, the `tot > min_tot` guard can skip normalization and expose the full factor of two. For a constant positive distribution `f=c`, the guard reduces to `cV>c`, or `V>1`, where `V` is normalized destination velocity-space volume. The production relevance of normalized volumes below unity remains unverified. Decide separately whether density should match the full source or its intersection and when rescaling should run.
 - **Potential consequences:** A density-only remap check could pass while distribution shape or flux/energy moments are wrong.
 - **Proposed resolution:** Verify projection, moment compensation, and density correction as separate stages on synthetic distributions.
 - **Closure criteria:** Independent tests report pre/post-correction density and moment errors and demonstrate which invariants each stage preserves.
@@ -160,7 +161,7 @@ Evidence classifications:
 - **Evidence classification:** Confirmed implementation limitation.
 - **Production source location:** [`utils.py`](../../KN1DPy/utils.py#L241), [`kinetic_mesh.py`](../../KN1DPy/kinetic_mesh.py#L118), [`kn1d.py`](../../KN1DPy/kn1d.py#L251).
 - **Related verification requirements:** A6 spatial grid generation; B interpolation and remapping; E integration.
-- **Description and evidence:** `interp_1d` defaults to NaN fill; some call sites request extrapolation, while other interpolation calls use zero fill outside the source domain. These are different policies by implementation, not evidence that one is universally incorrect.
+- **Description and evidence:** `interp_1d` defaults to NaN fill; some call sites request extrapolation, while other interpolation calls use zero fill outside the source domain. These are different policies by implementation, not evidence that one is universally incorrect. NUM-008 distinguishes three mechanisms: center-derived `x_bound` selects spatial planes; velocity faces determine raw retention; velocity center ranges feed warnings **and can reject the entire public remap**. For source `vr=[0.5,1.5]` and destination `[1.6,1.8]`, annuli overlap and raw projection is nonzero, but no destination center lies in the source center range, so the remapper raises before projection. A boundary warning is not a measured loss fraction.
 - **Potential consequences:** Boundary behavior may vary across fields or call paths and affect conservation or endpoint values.
 - **Proposed resolution:** Inventory field-specific boundary semantics and make policies explicit at call sites or through named options.
 - **Closure criteria:** Synthetic in-domain and out-of-domain cases verify documented behavior for every policy used in transport/remapping paths.
@@ -202,7 +203,7 @@ Evidence classifications:
 - **Evidence classification:** Confirmed implementation limitation.
 - **Production source location:** [`interp_fvrvxx.py`](../../KN1DPy/interp_fvrvxx.py#L221), [`create_shifted_maxwellian.py`](../../KN1DPy/create_shifted_maxwellian.py#L7).
 - **Related verification requirements:** B remapping; D solver control.
-- **Description and evidence:** The remapper repeatedly calls `compensate_distribution` in `while True` until its returned scalar `s >= 1`. There is no visible retry cap or infeasible-target outcome. Nontermination has not been demonstrated.
+- **Description and evidence:** The remapper repeatedly calls `compensate_distribution` in `while True` until its returned scalar `s >= 1`. There is no retry cap or infeasible-target outcome. The time-bounded [NUM-008 study](numerical_verification.md#num-008-cylindrical-remapping) observed multiple limiter retries and returns with signed distributions, including infeasible targets. Return of `s=1` does not certify density, positivity or realizability. The sampled cases returned; this does not prove termination in general.
 - **Potential consequences:** Infeasible or numerically unreachable moment targets could stall a remap indefinitely.
 - **Proposed resolution:** Establish attainable-target conditions; add a bounded iteration strategy and explicit failure result if needed.
 - **Closure criteria:** Feasible and infeasible synthetic targets terminate deterministically, preserve documented constraints, and report nonconvergence explicitly.
@@ -295,7 +296,7 @@ Evidence classifications:
 - **Date identified:** 2026-12-15
 - **Priority:** High
 - **Status:** Open; principal mechanisms and signed moment contributions established, correction not yet implemented.
-- **Evidence classification:** Confirmed by instrumented C-Mod runs, historical comparison, and independent positive-moment feasibility calculations; a general error bound is not established.
+- **Evidence classification:** Confirmed by instrumented C-Mod runs, historical comparison, and independent positive-moment feasibility calculations; a general error bound is not established. [NUM-008](numerical_verification.md#num-008-cylindrical-remapping) replayed both feasible and infeasible captures. Correcting the raw prefactor is not a positivity fix: binary rescaling reproduced the signed output, and targets inside the nonnegative hull can still yield negative cells.
 - **Related verification requirements:** Distribution positivity; velocity and spatial convergence; particle, momentum and energy moments. NUM-015, NUM-016 and interpolation-support warnings are related contexts, not established causes.
 - **Evidence:** In the tightly converged fixed-spatial C-Mod study, H2 `nv=6,12,18,24` and H `nv=10` were run under both normalization conventions. The atomic distribution minimum divided by its maximum absolute value ranges from -1.811% to -1.481%; 0.415–0.449% of all saved atomic velocity-space/spatial cells are negative. At `x=0.0033028283 m`, where local H density equals its spatial peak, 8.5–9.0% of velocity cells are negative and the maximum local quadrature-volume-weighted negative fraction is 3.456–4.203% of the absolute distribution weight. For legacy `nv=6`, these values are -1.698%, 0.415% overall, 8.5% locally and 3.953% weighted; profile-only gives -1.481%, 0.424%, 8.5% and 3.456%. Definitions, all eight runs and reproducible analysis are in the NUM-015 verification record and ignored `Results/num015_normalization_assessment/checkpoint_analysis/negative_values.csv`. The prior legacy and profile `nv=6` runs also contain negative values.
 - **Historical origin:** With identical Janev ionization/recombination, C-Mod inputs and `grid_fctr=0.1`, every saved H, H2 and mesh array is bit-identical at pre-atomic `fa86f8a`, pre-NUM-016 `2e0a72c`, post-NUM-016 `c2eb6da`, and current `0f8c3ad`. Thus the observed negative H distribution predates atomic development and was not introduced or amplified by those changes in this comparison. With ADAS, NUM-017 changes the atomic mesh and the minimum/peak from -1.381% to -1.422%; it is not the origin. IDL has the same explicit negative-allowance branch and an unbounded shifted-Maxwellian correction, but IDL was not executed.
