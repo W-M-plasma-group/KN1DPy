@@ -678,7 +678,9 @@ For a spatially uniform positive distribution `f=c`, with all positive cells ret
 
 The complete suite was run twice with identical inputs and threads. With the default 2π coefficient: **410 passed, 13 failed, 17 warnings, 1 optional integration skip**. With π: the same counts and identities, **410 passed, 13 failed, 17 warnings, 1 skip**. The failures are 12 NUM-001 velocity-grid validation cases and the NUM-015 energy-bin normalization assertion. No snapshot was updated. All 48 snapshots passed; the maximum snapshot budget fraction was 2.11e-9 and no coefficient comparison produced a nonzero array difference. The `pi` result also identified the skip as missing optional `chex` and retained all 17 warning identities.
 
-After the approved default correction, the focused remapping/moment set passed **28 tests** and the complete suite passed **411 tests**, with the same 13 known NUM-001/NUM-015 failures, 17 warning identities and one missing-`chex` skip. The added test is the direct characterization that the seam's π default equals the cylindrical oracle and explicit `2π` is the only historical-factor option. No snapshot file changed. The 48 individual regression snapshots were exercised as part of the suite and passed under their existing tolerances.
+After the approved NUM-008 default correction, the focused remapping/moment set passed **28 tests** and the complete suite passed **411 tests**. The later NUM-009 seven-test diagnostic addition raised the complete count to **418 passed**, with the same 13 known NUM-001/NUM-015 failures, 17 warning identities and one missing-`chex` skip. No production rescaling or compensation algorithm changed and no snapshot file changed. The 48 individual regression snapshots were exercised by the suite and passed under their existing tolerances.
+
+After implementation of the NUM-009 density-reliability guard, 42 focused NUM-009/remapping tests passed. The final complete suite passed **435 tests**, with the same 13 known NUM-001/NUM-015 failures, 17 warnings and one missing-`chex` skip. All 48 snapshots passed. The guard change introduced no snapshot or known-failure identity change.
 
 Paired C-Mod and MAST-U runs covered the historical Janev model and AMJUEL/HYDHEL. The completed pairs used identical mesh, settings, initial conditions, reaction configuration and remap call counts. Their saved H/H2 grids, distributions, fluxes, transfer quantities, diagnostics and signed-moment arrays agreed bitwise (`max_abs = 0`, `peak_scaled = 0`). Iterations and warning counts matched. C-Mod Janev converged in five iterations; MAST-U Janev in four; MAST-U AMJUEL/HYDHEL in four. C-Mod AMJUEL/HYDHEL stopped in the existing NUM-022 mesh-spacing guard in both coefficient runs (H max spacing ratio 1.04305). A separate C-Mod grid-factor control converged in four iterations for both coefficients, with zero saved-field differences.
 
@@ -723,3 +725,256 @@ Reproduction:
 .\.venv\Scripts\python.exe -m scripts.num008_regression pi
 .\.venv\Scripts\python.exe -m pytest -q
 ```
+
+## NUM-009: Density renormalization and moment compensation
+
+**Status:** Investigation complete; no production correction adopted. NUM-008 remains resolved with the π production overlap coefficient.
+
+### Algorithm trace
+
+The remapper performs a raw cylindrical velocity projection, spatially interpolates the result on source x planes, constructs per-plane target density and normalized mean axial velocity/energy, calls `compensate_distribution`, then optionally multiplies every destination distribution value by `tot_b[k]/tot`.
+
+Before compensation:
+- Particle density is \(\rho=\sum f\,\pi(r_+^2-r_-^2)\Delta v_x\).
+- Axial first moment is \(\sum f\,v_x\,dV\).
+- Momentum density is \(m\sum f\,v_x\,dV\).
+- Kinetic-energy density is \((m/2)\sum f(v_r^2+v_x^2)dV\).
+- `compensate_distribution` normalizes corrections by the current slice density `nb`, evaluates normalized mean axial velocity and energy, and returns a positivity limiter scale `s`.
+
+Uniform rescaling `f→λf` transforms density, flux, momentum density and energy density by λ, but leaves mean axial velocity, mean normalized energy, pressure and temperature-like per-particle moments unchanged.
+
+### Guard and normalization findings
+
+Python and IDL use the same mathematically equivalent guard:
+
+```text
+ii = positive distribution cells
+min_tot = min(fb[ii])
+if tot > min_tot:
+    fb *= target_density/tot
+```
+
+For a uniform positive distribution `f=c`, the condition becomes `cV>c`, or `V>1`, where `V` is the destination normalized velocity-space volume. Strict equality skips rescaling. The minimum is global across velocity cells, but each spatial plane is compared separately. Zero and negative values are excluded from the minimum; an all-zero or all-negative plane has no guard evaluation.
+
+The volume and amplitude transformation is normalization invariant for equivalent physical distributions:
+
+- `s=vth,b/vth,a`
+- `V_b=V_a/s³`
+- `f_b=s³f_a`
+- physical density remains unchanged.
+
+Independent synthetic results:
+
+| Case | V or normalized volume | Amplitude | Guard result |
+|---|---:|---:|---|
+| Small constant | 0.010857344210806323 | 1e-12, 1, 1e12 | Skip |
+| Strict equality | 1.0 | 1 | Skip |
+| Large constant | 2.0 | 1 | Rescale |
+| Zero-valued cells | 1.875/2.0 | 1 | Rescale |
+| Signed positive net 0.5 | 2.0 | positive minimum 159 | Skip |
+| Spatially nonuniform | 0.010857344210806323 | global minimum 1e-6 | Plane 0 rescale, plane 1 skip |
+
+Normalization tests at s=0.5,1,2 produced destination volumes 16,2,0.25 and constant-distribution guard outcomes true,true,false. Physical density stayed exactly unchanged in the tested conversion.
+
+### Truncation and stage errors
+
+An independent explicit-face partial-domain case gave:
+
+- Full source density: `276.4601535159018 m^-3`.
+- Common-domain density: `93.05127459314298 m^-3`.
+- Raw projected density: the same `93.05127459314298`.
+- Excluded particle fraction: `66.3418856534091%`.
+- Axial first moment over the common domain: `103161.03082967542 m^-2 s^-1`.
+- Raw projected axial first moment: `86117.03443172906 m^-2 s^-1`.
+- Exact common-domain energy: `2.96893903523435e-17 J/m³`.
+- Raw projected exact energy: `2.8818439818742736e-17 J/m³`.
+- Center-weighted projected energy: `2.604003849349812e-17 J/m³`.
+
+Scaling to the common domain does not alter per-particle moments. Scaling to the full source density restores absolute density but also leaves a remaining difference in mean energy and does not restore excluded moments. This distinguishes physical velocity-domain truncation from projection discretization.
+
+The retained NUM-008 partial-domain path gave source density `38.04768004934748`, raw `34.87419369626119`, compensated pre-rescale `34.87886232556105`, and final density `38.04768004934748`. The corresponding final momentum and energy were about `0.013385%` below source values. This demonstrates that final density agreement does not guarantee final moment agreement.
+
+### Compensation and feasibility
+
+Retained NUM-020 data show:
+
+| Run | Stage | Unique targets | Infeasible | Negative final |
+|---|---|---:|---:|---:|
+| baseline_v2 | fH2A | 54 | 54 | 54 |
+| baseline_v2 | fSHA | 54 | 54 | 54 |
+| baseline_v2 | fHM | 416 | 0 | 99 |
+| bins_1 | fH2A | 63 | 35 | 35 |
+| bins_1 | fSHA | 63 | 0 | 0 |
+| bins_1 | fHM | 312 | 0 | 0 |
+| bins_003_hf015 | fH2A | 378 | 0 | 0 |
+| bins_003_hf015 | fSHA | 378 | 0 | 0 |
+| bins_003_hf015 | fHM | 260 | 0 | 0 |
+
+The compensation retry and stopping behavior remains NUM-014/NUM-020 territory. `s>=1` only ends the remap loop; it is not proof of density, moment, positivity or realizability conservation.
+
+### Retained representative call audit
+
+The retained C-Mod/MAST-U outputs were reused; no representative solver pair was rerun.
+
+- C-Mod Janev: 5 outer iterations, 15 projections, 5 calls at each of fHM/fH2A/fSHA.
+- MAST-U Janev: 4 iterations, 12 projections, 4 calls per stage.
+- MAST-U AMJUEL/HYDHEL: 4 iterations, 12 projections, 4 calls per stage.
+- C-Mod AMJUEL/HYDHEL guard pair: 3 pre-iteration remaps and zero outer iterations.
+
+The retained NUM-020 first-capture replay found rescaling on all 6 replayed fH2A planes and all 6 replayed fSHA planes. In those first captures, fH2A had 2–6 compensation calls per plane and fSHA had 3–4 calls per plane. Negative final slices remained in all replayed planes. These are captured slice results, not population-wide production guard-frequency measurements.
+
+The velocity-support audit of saved final distributions found only `2.7–6.1%` common-domain fractions for H→H2 remapping and almost complete H2→H common support. Edge-weight fractions were small (`<2e-5` in the completed saved results), but this snapshot metric is not a per-call omitted-content measurement.
+
+### Assessment and recommendation
+
+The existing rescaling operator legitimately restores absolute source/target density when the chosen target is appropriate, but it is uniform and cannot restore higher moments or excluded-domain content. The guard is not scientifically justified as a general density criterion: it mixes distribution magnitude with velocity-space volume and can skip rescaling for a normalized volume below unity or a low-density spatial plane.
+
+The global positive-minimum guard is now replaced in production with the density-reliability guard. NUM-009 remains open for its separate truncation and compensation/coverage questions:
+
+1. full-source versus common-domain density targeting,
+2. zero/negative destination handling,
+3. normalization-independent scale guards,
+4. explicit insufficient-coverage reporting.
+
+NUM-009 also remains separate from:
+- NUM-011 boundary-policy and center-versus-face support,
+- NUM-014 retry bounds and infeasible-target reporting,
+- NUM-020 positivity and realizability.
+
+### Implemented NUM-009 density-rescaling replacement
+
+A narrowly focused replacement guard is implemented only in `_density_rescale_decision`/the rescaling loop. It does not change the density target, moment compensation, positivity limits, retry loop or support policy.
+
+For destination slice \(f\), cell volume \(dV\), and target density \(n_t\), the candidate first computes:
+
+\[
+n_c=\sum f\,dV,\qquad
+A=\sum |f\,dV|
+\]
+
+Let \(n\) be the number of floating-point weighted terms and \(\gamma_n=n\epsilon/(1-n\epsilon)\). A candidate is **numerically reliable** only if:
+
+1. `target` and `current` are finite.
+2. `target >= 0`.
+3. `current > 0` for positive target, or `current == 0` is handled explicitly.
+4. \(|n_c|>\gamma_n A\), preventing cancellation-dominated signed densities.
+5. The difference \(|n_t-n_c|\) is at the accumulated roundoff scale if it is to be considered already satisfied.
+6. \(\lambda=n_t/n_c\) is finite and positive.
+7. `lambda*f` is finite and has no nonzero-to-zero underflow.
+
+The proposed outcomes are:
+
+- Nonfinite target/current: `nonfinite`.
+- Negative target: `invalid_negative_target`.
+- Positive target, zero current: `impossible_zero_current`.
+- Negative current: `invalid_negative_current`.
+- Cancellation: `cancellation_unreliable`.
+- Already satisfied within \(\gamma_n\max(|n_t|,|n_c|,A)\): no rescale.
+- Finite positive scale: rescale.
+- Infinite/overflowing product: `overflow`.
+- Nonzero input underflowed to zero: `underflow`.
+- Target zero: rescale by `lambda=0` only for a finite, reliable positive net density; reliable zero remains a no-op and negative/cancellation outcomes remain explicit failures.
+
+This criterion removes normalized velocity-volume and minimum-distribution-value thresholds. It introduces no physical error budget: the only acceptance tolerance is floating-point accumulation error. Scientific limits on cancellation, particle coverage or distribution distortion remain separate approval questions.
+
+The estimated relative density uncertainty is
+
+\[
+\delta n/n_c \approx \gamma_n A/|n_c|
+\]
+
+when signed cancellation is not present. This is a numerical-separation estimate, not a guarantee that all downstream quantities have that relative error. The target comparison uses \(\gamma_n\max(|n_t|,|n_c|,A)\), covering target magnitude and accumulated weighted terms. Weighted quadrature products and the summation are included in `A`; target interpolation and summation remain represented by the target magnitude but are not an independently stored error estimate.
+
+Identically zero \(f\) has `A=0` and current `n_c=0`; positive target returns `zero_current`, while target zero is already satisfied. Signed arrays with exact or cancellation-dominated zero have negative entries and/or \( |n_c|\le\gamma_nA\), and return `cancellation_unreliable`, not identically-zero. Negative target/current and nonfinite values return explicit failure statuses. Every rejected required operation raises `DensityRescaleError` and cannot be converted into successful array return by warning filters. `correct=0` skips rescaling entirely.
+
+After a scale is selected, the implementation recomputes scaled weighted density and requires it to agree with target within \(\gamma_n\max(|n_t|,|n_c,scaled|,A_{scaled})\). Overflow, underflow and nonfinite output return explicit statuses rather than being silently accepted.
+
+Quantitative isolated comparison:
+
+| Case | Existing guard | Candidate guard |
+|---|---|---|
+| Small π volume, f=1 | Skip | Already satisfied, no rescale |
+| Small volume, 2π legacy f=2 | Skip | Rescale scale `0.5` to the full target |
+| Strict equality V=1 | Skip | Already satisfied |
+| s=0.5 physical density | Rescale | Already satisfied |
+| s=1 physical density | Rescale | Already satisfied |
+| s=2 physical density | Skip | Already satisfied |
+| Cancellation-dominated signed density | Existing may rescale signed net | `cancellation_unreliable`, no rescale |
+| Zero current, positive target | Existing no positive minimum/no rescale | `impossible_zero_current` |
+| Negative/nonfinite target | Existing may continue unpredictably | Explicit invalid/nonfinite outcome |
+
+Retained first-capture replay produced existing and candidate rescale decisions on all 12 fH2A/fSHA planes; scale factors agreed to floating-point precision. Thus the candidate preserves the captured ordinary positive remap behavior while fixing the small-volume and normalization-dependent cases.
+
+No complete C-Mod or MAST-U solver replay was performed beyond the existing retained NUM-009 evidence. The 12 retained captured planes establish candidate behavior for those cases but do not prove a population-wide production guard-frequency change.
+
+### NUM-009 rejection-status and failure policy assessment
+
+The public `interp_fvrvxx` API remains an array return for successful calls. `_density_rescale_decision` raises `DensityRescaleError` for rejected required rescaling, with status, spatial plane and numerical context. Ordinary warning filters cannot suppress the exception.
+
+| Status | Trigger | Distribution | Density target | Downstream continuation | Classification and recommendation |
+|---|---|---|---|---|---|
+| `already_satisfied` | Finite density difference is within accumulation tolerance | Finite, unchanged | Numerically satisfied | Safe for this remap operation | Continue |
+| `rescale` | Finite positive scale passes post-scale density verification | Replaced by finite uniformly scaled values | Verified within accumulation tolerance | Safe only for positive net density and retained nonnegative/NUM-020 semantics | Continue |
+| `zero_current` | Identically zero weighted density, positive target | Finite but unchanged zero | Not satisfied | Solver source/distribution may become zero while a positive target remains; false convergence risk | Raise or explicit hard failure |
+| `invalid_target` | Negative or nonfinite target | Finite/infinite input not necessarily unchanged | Invalid | No scientific target exists | Raise |
+| `invalid_negative_current` | Finite negative integrated density | Negative input may remain finite | Not satisfied | Negative source/density and normalization can propagate | Raise |
+| `cancellation_unreliable` | Negative cells or cancellation with \(|n_c|\le\gamma_nA\) | Finite but uncertainty in net density | Unknown/not reliably satisfied | Must not continue as if particle content is known | Raise or require NUM-020/NUM-011 coverage policy |
+| `nonfinite` | Nonfinite values or weighted-density reduction | May contain NaN/Inf | Unknown | Propagation creates nonfinite solver state | Raise |
+| `invalid_scale` | Scale nonfinite or negative | Distribution unchanged | Not satisfied | Invalid scaling would be misleading | Raise |
+| `overflow` | Uniform scale makes finite values nonfinite | Distribution unchanged | Not satisfied | No safe continuation; prevent solver propagation | Raise |
+| `underflow` | Nonzero entry scales to signed/unsigned zero | Distribution unchanged | Potentially unreliable | Silent entry loss may break conservation | Raise |
+| `density_not_reliable` | Post-scale density differs beyond accumulation tolerance | Only candidate scale is finite; distribution left unchanged | Not verified | Continuing as if target is met is unsafe | Raise |
+
+`DensityRescaleError` is a `RuntimeError` subclass and cannot be suppressed by ordinary warning filters. It carries status, spatial plane, target/current density, absolute weighted sum and estimated relative bound where available. The public successful return remains an ndarray.
+
+Recommended policy for the next approved production change:
+
+- Raise `RuntimeError` or a NUM-009-specific `ValueError`/`NumericalDensityError` for `invalid_target`, `invalid_negative_current`, `cancellation_unreliable`, `nonfinite`, `invalid_scale`, `overflow`, `underflow`, `density_not_reliable`, and positive-target `zero_current`.
+- Preserve the public array API for successful rescale and already-satisfied cases.
+- For a zero target with identically zero weighted density, treat it as already satisfied. For a signed distribution with exact/accumulation-level zero net density, use `cancellation_unreliable`, not identically-zero handling.
+- Keep negative individual cells with positive integrated density separate from NUM-009: a positive scale may amplify negative-cell magnitudes, but negative signs are compensation/positivity behavior under NUM-020. It should continue only according to an explicit NUM-020 policy, not be misreported as density uncertainty.
+- Emit a separate warning for positive-density slices containing negative cells when only negativity, not density rescaling, is uncertain.
+
+The accumulation bound covers the floating-point `f*dV` products, absolute weighted sum and weighted sum. It does not include target interpolation uncertainty, downstream transport, nonlinear compensation drift or physical velocity-domain truncation. For a reliable positive density, the estimated accumulated relative uncertainty is \(\gamma_n A/|n_c|\). It is a separation estimate, not a guarantee that momentum or energy moments have the same relative error.
+
+### NUM-009 and NUM-020 relationship
+
+NUM-020 is distinct but interacting:
+
+- Negative velocity-distribution cells with positive integrated density are NUM-020 positivity defects. A positive density rescale preserves their signs and can amplify both positive and negative magnitudes.
+- Negative integrated density is NUM-009 `invalid_negative_current` and should stop; it is also more severe evidence that the compensated distribution is outside a valid particle-density state.
+- Positive integrated density with substantial signed cancellation is NUM-009 `cancellation_unreliable` even if NUM-020 reports negative cells. It is not a valid density scale until cancellation is resolved or bounded.
+- Exact or identically zero integrated density with positive target is NUM-009 `zero_current` or `cancellation_unreliable`, not a successful density normalization.
+
+Retained NUM-020 evidence establishes that negative distributions originated in moment compensation and allow-negative remapping, including H2-H2 shifted compensation and H2-to-H remapping. It does not demonstrate that the historical density-rescaling guard created the negative cells. The historical guard can amplify their absolute size when using scale factors other than one, but sign and origin predate the guard decision. The candidate rescale replay factors of about 0.500000 on retained positive-density slices reduce absolute negative contributions rather than create them.
+
+Thus warning and continuation is currently a possible numerical-convergence hazard, but it is not established that NUM-009 was the causal source of the observed NUM-020 negative distributions.
+
+### NUM-005 convergence implications
+
+NUM-005 remains open. The coupled solver stops on normalized H2 density change. A rejected remap can leave a target density unmet, alter distribution moments and add warnings while the H2 density trend converges. Density-only stopping can therefore accept an iteration cycle whose reported density is not the intended target or whose signed/cancellation state is unresolved. NUM-009 rejection should be reported as a convergence-invalidating outcome rather than a warning ignored by the density criterion. NUM-005 requires independent residual/convergence evidence before it can be closed.
+
+### Density-target recommendation
+
+Retain the existing full-source density target during this stage:
+
+- fHM remaps particle/distribution strength H→H2.
+- fH2A remaps H2 particle/distribution strength H2→H.
+- fSHA remaps an H-atom source strength, so absolute source density conservation is relevant to the coupled source equation.
+
+Full-source restoration may be appropriate even when physical velocity coverage is incomplete, but it must not be interpreted as accurate distribution representation. Users need a separate coverage diagnostic with retained particle fraction and mean/energy moment losses. Those diagnostics belong partly to NUM-009 and coverage reporting, not to NUM-020 positivity.
+
+### Completion matrix
+
+| Section | Status | Evidence |
+|---|---|---|
+| 3 Algorithm trace | Complete | Source and IDL review |
+| 4 Independent moments | Complete | Independent explicit-face and retained NUM-008 moments |
+| 5 Density guard | Complete | `scripts/num009_density_moment_study.py`, guard and normalization tables |
+| 6 Physical truncation | Complete | Retained NUM-008 partial-domain and new explicit-face quantities |
+| 7 Moment compensation | Complete | Retained NUM-020 feasibility and negative-cell evidence |
+| 8 Stage interaction | Complete | Partial-domain, scaling and compensated-before-rescale evidence |
+| 9 Representative calls | Complete | `scripts/num009_remap_audit.py`, retained NUM-008/NUM-020 outputs |
+| 10 Correction options | Complete | Recommendations above; no implementation |
+| 11 Focused verification | Complete | 68 focused NUM-009/remapping/NUM-020 tests passed; NUM-009 file 25 passed; final complete suite 436 passed |
+| 12 Assessment records | Complete | This section and technical-debt/development-log updates |

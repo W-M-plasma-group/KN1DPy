@@ -8,6 +8,30 @@ from .make_dvr_dvx import VSpace_Differentials
 from .utils import Bound, interp_1d, locate, sval
 
 
+class DensityRescaleError(RuntimeError):
+    """Raised when a required remap density cannot be safely rescaled."""
+
+    def __init__(self, status, plane, target_density, current_density=None,
+                 absolute_sum=None, relative_error_bound=None):
+        self.status = status
+        self.plane = plane
+        self.target_density = target_density
+        self.current_density = current_density
+        self.absolute_sum = absolute_sum
+        self.relative_error_bound = relative_error_bound
+        context = (
+            f"NUM-009 density rescaling rejected at spatial plane {plane}: "
+            f"{status}; target density {target_density:.17g}"
+        )
+        if current_density is not None:
+            context += f"; current density {current_density:.17g}"
+        if absolute_sum is not None:
+            context += f"; absolute weighted sum {absolute_sum:.17g}"
+        if relative_error_bound is not None:
+            context += f"; estimated relative bound {relative_error_bound:.17g}"
+        super().__init__(context)
+
+
 def _get_interpolation_bounds(a, b, a_name="a", b_name="b"):
     '''
     Internal method for usage in interp_fvrvxx
@@ -106,6 +130,86 @@ def _raw_velocity_projection(fa, mesh_a, mesh_b, *, overlap_factor=np.pi):
     weights = np.reshape(weights, (mesh_b.vr.size*mesh_b.vx.size, mesh_a.vr.size*mesh_a.vx.size), order="F")
     flat = np.reshape(fa, (mesh_a.vr.size*mesh_a.vx.size, mesh_a.x.size), order="F")
     return weights @ flat
+
+
+def _density_rescale_decision(f_slice, vdiff, target_density):
+    """Return a justified uniform-density scale or an explicit failure status.
+
+    The accumulation bound covers the floating-point weighted terms and their
+    sum.  It is a numerical-separation bound, not a physical error budget.
+    """
+    target = float(target_density)
+    values = np.asarray(f_slice, dtype=float)
+    weighted = values * vdiff.volume
+
+    if not np.all(np.isfinite(values)) or not np.all(np.isfinite(weighted)):
+        return "nonfinite", None
+    if not np.isfinite(target) or target < 0.0:
+        return "invalid_target", None
+
+    current = float(np.sum(weighted, dtype=np.float64))
+    absolute_sum = float(np.sum(np.abs(weighted), dtype=np.float64))
+    term_count = int(weighted.size + 4)
+    eps = np.finfo(np.float64).eps
+    gamma = term_count * eps / (1.0 - term_count * eps)
+
+    if not np.isfinite(current) or not np.isfinite(absolute_sum):
+        return "nonfinite", None
+
+    if np.any(values < 0.0) and abs(current) <= gamma * absolute_sum:
+        return "cancellation_unreliable", None
+
+    if target == 0.0:
+        if current == 0.0 and absolute_sum == 0.0:
+            return "already_satisfied", 1.0
+        if current < 0.0:
+            return "invalid_negative_current", None
+        if current > 0.0:
+            scale = 0.0
+        else:
+            return "cancellation_unreliable", None
+    else:
+        if current == 0.0:
+            if absolute_sum == 0.0:
+                return "zero_current", None
+            return "cancellation_unreliable", None
+        if current < 0.0:
+            return "invalid_negative_current", None
+
+        if abs(target - current) <= gamma * max(abs(target), abs(current), absolute_sum):
+            return "already_satisfied", 1.0
+        scale = target / current
+
+    if not np.isfinite(scale) or scale < 0.0:
+        return "invalid_scale", None
+
+    scaled = values * scale
+    if not np.all(np.isfinite(scaled)):
+        return "overflow", None
+    if scale != 0.0 and np.any((values != 0.0) & (scaled == 0.0)):
+        return "underflow", None
+
+    scaled_weighted = scaled * vdiff.volume
+    scaled_density = float(np.sum(scaled_weighted, dtype=np.float64))
+    scaled_absolute_sum = float(np.sum(np.abs(scaled_weighted), dtype=np.float64))
+    tolerance = gamma * max(abs(target), abs(scaled_density), scaled_absolute_sum)
+    if not np.isfinite(scaled_density) or abs(scaled_density - target) > tolerance:
+        return "density_not_reliable", None
+
+    return "rescale", scale
+
+
+def _density_relative_error_bound(f_slice, vdiff):
+    """Estimate accumulated relative error from the absolute weighted sum."""
+    weighted = np.asarray(f_slice, dtype=float) * vdiff.volume
+    current = float(np.sum(weighted, dtype=np.float64))
+    absolute_sum = float(np.sum(np.abs(weighted), dtype=np.float64))
+    term_count = int(weighted.size + 4)
+    eps = np.finfo(np.float64).eps
+    gamma = term_count * eps / (1.0 - term_count * eps)
+    if current == 0.0:
+        return None
+    return gamma * absolute_sum / abs(current)
 
 
 def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh, do_warn=None, debug=False, correct=1):
@@ -242,15 +346,28 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh, do
     tot_b = np.zeros(mesh_b.x.size)
     tot_b[x_bound.slice(0,1)] = interp_1d(mesh_a.x, tot_a, mesh_b.x[x_bound.slice(0,1)], fill_value="extrapolate")
 
-    ii = np.where(fb > 0)
-    if ii[0].size > 0:
-        min_tot = np.min(np.array(fb[ii]))
+    if correct:
         for k in x_bound.range():
-            tot = np.sum(vdiff_b.dvr_vol*(np.matmul(fb[:,:,k], vdiff_b.dvx)))
-            if tot > min_tot:
+            status, scale = _density_rescale_decision(fb[:, :, k], vdiff_b, tot_b[k])
+            if status == "already_satisfied":
+                continue
+            if status == "rescale":
                 if debug:
-                    print(prompt + 'Density renormalization factor =' + sval(tot_b[k] / tot))
-                fb[:,:,k] = fb[:,:,k]*tot_b[k]/tot
+                    print(prompt + 'Density renormalization factor =' + sval(scale))
+                fb[:, :, k] = fb[:, :, k] * scale
+                continue
+            weighted = fb[:, :, k] * vdiff_b.volume
+            current = float(np.sum(weighted, dtype=np.float64))
+            absolute = float(np.sum(np.abs(weighted), dtype=np.float64))
+            relative_bound = _density_relative_error_bound(fb[:, :, k], vdiff_b)
+            raise DensityRescaleError(
+                status=status,
+                plane=k,
+                target_density=tot_b[k],
+                current_density=current,
+                absolute_sum=absolute,
+                relative_error_bound=relative_bound,
+            )
 
 
     # NOTE Plotting/Debugging was here in the original code

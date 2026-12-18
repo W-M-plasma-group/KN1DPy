@@ -501,3 +501,24 @@ This log records significant development decisions and checkpoints. New entries 
 - Updated direct oracle tests, compensation comparisons and 2π/π run drivers. Existing 48 regression references remain unchanged.
 - [NUM-008 assessment](numerical_verification.md#num-008-cylindrical-remapping) records the independent correction, counterexample and carry-forward issues.
 - Verification: 28 focused remapping/quadrature/moment/compensation tests pass; complete `.venv` suite is 411 passed, 13 known NUM-001/NUM-015 failures, 17 warnings and 1 optional skip. All 48 snapshots passed. The 2π legacy option remains private and explicit; no snapshot or production policy outside NUM-008 changed.
+
+## 2026-12-18: N02 - NUM-009 density renormalization investigation
+
+- Independently derived density, axial-first, momentum and energy scaling. Uniform rescaling scales absolute moments but leaves mean velocity and mean energy unchanged.
+- Verified that Python and IDL use the same global positive-minimum guard; for uniform `f=c`, strict `tot>min_tot` reduces to normalized velocity volume `V>1`.
+- Investigated zero, negative, signed, small-volume, nonuniform-plane and s=0.5/1/2 normalization cases. The guard can skip rescaling at strict equality and for low-density nonuniform planes.
+- Quantified partial-domain effects: 66.34% of source particles were excluded in the synthetic common-domain case, and the retained NUM-008 partial-domain path restored full density but not full momentum/energy.
+- Retained NUM-020 evidence remains significant: baseline fH2A and fSHA targets were all infeasible; fHM feasible targets still produced negative final distributions in 99 sampled targets.
+- Historical NUM-009 diagnostic verification: 33 NUM-009/NUM-020 focused tests passed. Complete suite: 418 passed before production guard implementation.
+- Reused C-Mod/MAST-U call counts and NUM-020 traces; no solver rerun was needed. Recommends no NUM-009 production correction yet. NUM-011/NUM-014/NUM-020 remain separate.
+- Developed and implemented the density-reliability guard based on finite target/current densities, accumulation roundoff, signed cancellation reliability and finite scale/underflow/overflow checks. It resolves the small-volume 2π counterexample and was normalization-invariant in s=0.5/1/2 tests. Retained fH2A/fSHA replay found 12/12 candidate rescale decisions agreeing with existing replay scales. Rejected operations report RuntimeWarning and leave the slice unchanged.
+- Final density-rescaling exception verification: 68 NUM-009/remapping/NUM-020 focused tests passed; the standalone NUM-009 file has 25 passing tests. Complete suite 436 passed, 13 known NUM-001/NUM-015 failures, 17 warnings, 1 optional skip, all 48 snapshots passing. `correct=0` remains silent and all-zero.
+
+## 2026-12-18: N02 - NUM-009 failure-policy review
+
+- Reviewed every `_density_rescale_decision` rejection status and the `kn1d.py` fHM/fH2A/fSHA call chain. Warning-only continuation is suppressible and cannot guarantee that the prescribed density target is met.
+- Recommended a follow-up production policy: raise for invalid/nonfinite/negative/cancellation/overflow/underflow/density-verification failures; retain successful array returns only for already-satisfied or verified positive rescaling. Keep negative individual cells under NUM-020, not NUM-009.
+- Distinguished exact zero net density from signed distributions with cancellation. Documented \(\delta n/n_c\approx\gamma_nA/|n_c|\) and that this is numerical uncertainty, not a guarantee for moments or momentum/energy.
+- Confirmed NUM-005 density-only convergence can be misleading after an unmet density target or unresolved signed state.
+- Retained NUM-020 evidence does not establish density-rescale guard causality for negative distributions. Positive rescaling can amplify existing signed contributions but does not create negative signs.
+- Updated historical NUM-008 compensation instrumentation for the new rescale anchor and smoke-tested the 10-case pi/legacy geometry script successfully.

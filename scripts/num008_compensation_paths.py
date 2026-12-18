@@ -205,7 +205,8 @@ def experiment(kind, case, scale, report):
     raw_code = remap._raw_velocity_projection.__code__
     bounds_code = remap._test_bounds.__code__
     anchors = lines(remap.interp_fvrvxx, ['if target_energy[k] is None:',
-                      'if do_warn is not None:', 'if tot > min_tot:'])
+                      'if do_warn is not None:',
+                      'status, scale = _density_rescale_decision(fb[:, :, k], vdiff_b, tot_b[k])'])
 
     def comp_return(frame, event, arg):
         nonlocal count, retries, min_s
@@ -251,9 +252,14 @@ def experiment(kind, case, scale, report):
             info['targets'] = [z['target_vx'].copy(), z['target_energy'].copy()]
         elif label.startswith('if do_warn'):
             stages['before_boundary_and_rescale'] = z['fb'].copy()
-        elif label.startswith('if tot >'):
-            info['guards'].append(dict(k=z['k'], tot=z['tot'], minimum_positive=z['min_tot'],
-                                       rescale=z['tot'] > z['min_tot'], target=z['tot_b'][z['k']]))
+        elif label.startswith('status, scale ='):
+            k = z['k']
+            tot = float(np.sum(z['vdiff_b'].dvr_vol * (z['fb'][:, :, k] @ z['vdiff_b'].dvx)))
+            status, scale = remap._density_rescale_decision(
+                z['fb'][:, :, k], z['vdiff_b'], z['tot_b'][k])
+            info['guards'].append(dict(k=k, tot=tot, minimum_positive='',
+                                       rescale=status == 'rescale',
+                                       target=z['tot_b'][k], status=status, scale=scale))
         return remap_line
 
     def trace(frame, event, arg):
@@ -393,6 +399,8 @@ def main():
     parser.add_argument('--output', type=Path, default=ROOT/'Results'/'num008_overlap'/'compensation_paths.json')
     parser.add_argument('--timeout', type=float, default=2.)
     parser.add_argument('--capture-dir', type=Path, default=CAPTURES)
+    parser.add_argument('--smoke', action='store_true',
+                        help='Run only identity/path at scale 1 for rescale-anchor smoke verification')
     args = parser.parse_args()
     data = dict(command='python scripts/num008_compensation_paths.py', timeout_s=args.timeout,
                 python=platform.python_version(), numpy=np.__version__,
@@ -413,7 +421,9 @@ def main():
             conn.close()
     errors = []
     try:
-        for kind, cases, factors in [('compensation', CASES, SCALES), ('path', PATHS, [1.,2.])]:
+        experiment_loops = ([('path', ['identity'], [1.])] if args.smoke else
+                            [('compensation', CASES, SCALES), ('path', PATHS, [1.,2.])])
+        for kind, cases, factors in experiment_loops:
             for case in cases:
                 base, checkpoints = {}, {}
                 rows = data[kind][case] = []
