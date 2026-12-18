@@ -69,11 +69,16 @@ def sigmav_cx_h0(T, E):
     alogE = np.log(E)
     alogT = np.log(T)
 
+    # ln(sigma v) = sum_i sum_j alpha[j,i] * alogE**i * alogT**j  (alpha[j,i] rather than alpha[i,j] since alpha is reversed),
+    # evaluated by Horner's rule in each variable, which needs only multiplications and additions:
+    #   P_i    = alpha[0,i] + alogT*(alpha[1,i] + alogT*(... + alogT*alpha[8,i]))   the polynomial in alogT multiplying alogE**i
+    #   result = P_0 + alogE*(P_1 + alogE*(... + alogE*P_8))
+    # (Computing the powers with ** instead is slow where the base is negative, i.e. T or E below 1 eV.)
     result = np.zeros(E.shape)
-    for i in range(9):
-        Ei = alogE**i
-        for j in range(9):
-            # Using alpha[j,i] instead of alpha[i,j] since alpha is reversed
-            result = result + alpha[j,i]*(Ei)*(alogT**j)
+    for i in reversed(range(9)):
+        P_i = alpha[8,i]*alogT + alpha[7,i]
+        for j in reversed(range(7)):
+            P_i = P_i*alogT + alpha[j,i]
+        result = result*alogE + P_i
 
     return np.exp(result)*1e-6

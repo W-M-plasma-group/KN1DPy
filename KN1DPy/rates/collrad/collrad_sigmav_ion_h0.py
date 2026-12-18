@@ -216,7 +216,7 @@ def collrad_sigmav_ion_h0(N_e, T_e):
     xs, ys = logsigmav.shape
 
     interpfunc = interpolate.RectBivariateSpline(np.arange(xs), np.arange(ys), logsigmav, kx=1, ky=1)
-    sigmav_out = np.exp(np.diagonal(interpfunc(indne, indte)))
+    sigmav_out = np.exp(np.atleast_1d(interpfunc(indne, indte, grid=False)))
 
     # convert from cm^3 to m^3
     sigmav_out = sigmav_out/1e6

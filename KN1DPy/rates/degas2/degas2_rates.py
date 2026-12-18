@@ -65,7 +65,7 @@ def _make_interpolator(npz_path, x_name, y_name):
         x_b, y_b = np.broadcast_to(x_val, shape), np.broadcast_to(y_val, shape)
         lx = np.clip(np.log10(x_b.ravel()), x_lo, x_hi)
         ly = np.clip(np.log10(y_b.ravel()), y_lo, y_hi)
-        result = np.array([float(spl(lx[i], ly[i]).item(0)) for i in range(lx.size)])
+        result = spl(lx, ly, grid=False)
         result = (10.0 ** result).reshape(shape)
         return float(result.item()) if scalar else result
 

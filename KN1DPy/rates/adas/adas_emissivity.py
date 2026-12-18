@@ -83,8 +83,7 @@ def _make_pec_interp(ne, Te, pec):
     def interp(ne_m3, Te_eV):
         lne = np.clip(np.log10(np.asarray(ne_m3, dtype=float).ravel()), ne_lo, ne_hi)
         lTe = np.clip(np.log10(np.asarray(Te_eV, dtype=float).ravel()), Te_lo, Te_hi)
-        return 10.0 ** np.array([float(spl(lne[i], lTe[i]).item(0))
-                                  for i in range(lne.size)])
+        return 10.0 ** spl(lne, lTe, grid=False)
 
     return interp
 
