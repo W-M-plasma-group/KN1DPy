@@ -743,13 +743,10 @@ class KineticH:
         Omega_EL = collision_freqs.H_P + collision_freqs.H_H2 + collision_freqs.H_H
 
         # Total collision frequency
-        alpha_c = np.zeros((self.nvr,self.nvx,self.nx))
         if self.COLLISIONS.H_P_CX:
-            for k in range(self.nx):
-                alpha_c[:,:,k] = self.Internal.Alpha_CX[:,:,k] + self.Internal.alpha_ion[k] + Omega_EL[k] + gamma_wall[:,:,k]
+            alpha_c = self.Internal.Alpha_CX + self.Internal.alpha_ion + Omega_EL + gamma_wall
         else:
-            for k in range(self.nx):
-                alpha_c[:,:,k] = self.Internal.alpha_ion[k] + Omega_EL[k] + gamma_wall[:,:,k]
+            alpha_c = self.Internal.alpha_ion + Omega_EL + gamma_wall
 
         self._test_grid_spacing(alpha_c)
 
@@ -908,16 +905,13 @@ class KineticH:
         self._debrief_msg('Computing vr2vx2, vr2vx_vxi2, ErelH_P', 1)
 
         # Magnitude of total normalized v^2 at each mesh point
-        self.Internal.vr2vx2 = np.zeros((self.nvr,self.nvx,self.nx))
-        for i in range(self.nvr):
-            for k in range(self.nx):
-                self.Internal.vr2vx2[i,:,k] = self.mesh.vr[i]**2 + self.mesh.vx**2
+        # vr2vx2[i,j,k] = vr[i]**2 + vx[j]**2, the same at every position k
+        vr2vx2_2D = self.mesh.vr[:,None]**2 + self.mesh.vx[None,:]**2
+        self.Internal.vr2vx2 = np.repeat(vr2vx2_2D[:,:,None], self.nx, axis=2)
 
         # Magnitude of total normalized (v-vxi)^2 at each mesh point
-        self.Internal.vr2vx_vxi2 = np.zeros((self.nvr,self.nvx,self.nx))
-        for i in range(self.nvr):
-            for k in range(self.nx):
-                self.Internal.vr2vx_vxi2[i,:,k] = self.mesh.vr[i]**2 + (self.mesh.vx - self.vxi[k]/self.vth)**2
+        # vr2vx_vxi2[i,j,k] = vr[i]**2 + (vx[j] - vxi[k]/vth)**2
+        self.Internal.vr2vx_vxi2 = self.mesh.vr[:,None,None]**2 + (self.mesh.vx[None,:,None] - self.vxi[None,None,:]/self.vth)**2
 
         # Atomic hydrogen ion energy in local rest frame of plasma at each mesh point
         self.Internal.ErelH_P = (0.5*CONST.H_MASS*self.Internal.vr2vx_vxi2*(self.vth**2)) / CONST.Q
@@ -1196,13 +1190,10 @@ class KineticH:
         Compute Total Atomic Hydrogen Source using Eq. (3.18)
         '''
 
-        self.Internal.Sn = np.zeros((self.nvr,self.nvx,self.nx))
-
         # Add Recombination (optionally) and User-Supplied Hydrogen Source (velocity space distribution)
-        for k in range(self.nx):
-            self.Internal.Sn[:,:,k] = fSH[:,:,k]/self.vth
-            if self.recomb:
-                self.Internal.Sn[:,:,k] = self.Internal.Sn[:,:,k] + self.Internal.fi_hat[:,:,k]*self.Internal.ni[k]*self.Internal.Rec[k]
+        self.Internal.Sn = fSH/self.vth
+        if self.recomb:
+            self.Internal.Sn = self.Internal.Sn + self.Internal.fi_hat*self.Internal.ni*self.Internal.Rec
 
 
     def _compute_alpha_cx(self):
@@ -1250,10 +1241,8 @@ class KineticH:
         # Compute Alpha_H_H2 for inputted fH, if it is needed and has not
         #   already been computed with the present input parameters
 
-        self.Internal.Alpha_H_H2 = np.zeros((self.nvr,self.nvx,self.nx))
-        for k in range(self.nx):
-            Work = fH2[:,:,k].reshape((self.nvr*self.nvx), order='F')
-            self.Internal.Alpha_H_H2[:,:,k] = (self.Internal.SIG_H_H2 @ Work).reshape(self.Internal.Alpha_H_H2[:,:,k].shape, order='F')
+        fH2_columns = fH2.reshape((self.nvr*self.nvx, self.nx), order='F')
+        self.Internal.Alpha_H_H2 = (self.Internal.SIG_H_H2 @ fH2_columns).reshape((self.nvr, self.nvx, self.nx), order='F')
 
         return
 
@@ -1268,10 +1257,8 @@ class KineticH:
         # Compute Alpha_H_P for present Ti and ni
         #   if it is needed and has not already been computed with the present parameters
 
-        self.Internal.Alpha_H_P = np.zeros((self.nvr,self.nvx,self.nx))
-        for k in range(self.nx):
-            Work = (self.Internal.fi_hat[:,:,k]*self.Internal.ni[k]).reshape((self.nvr*self.nvx), order='F')
-            self.Internal.Alpha_H_P[:,:,k] = (self.Internal.SIG_H_P @ Work).reshape(self.Internal.Alpha_H_P[:,:,k].shape, order='F')
+        ion_columns = (self.Internal.fi_hat*self.Internal.ni).reshape((self.nvr*self.nvx, self.nx), order='F')
+        self.Internal.Alpha_H_P = (self.Internal.SIG_H_P @ ion_columns).reshape((self.nvr, self.nvx, self.nx), order='F')
 
         return
 

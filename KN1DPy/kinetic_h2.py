@@ -811,13 +811,10 @@ class KineticH2:
         Omega_EL = collision_freqs.H2_P + collision_freqs.H2_H + collision_freqs.H2_H2
 
         # Total collision frequency
-        alpha_c = np.zeros((self.nvr,self.nvx,self.nx))
         if self.COLLISIONS.H2_P_CX:
-            for k in range(self.nx):
-                alpha_c[:,:,k] = self.Internal.Alpha_CX[:,:,k] + self.Internal.Alpha_Loss[k] + Omega_EL[k] + gamma_wall[:,:,k]
+            alpha_c = self.Internal.Alpha_CX + self.Internal.Alpha_Loss + Omega_EL + gamma_wall
         else:
-            for k in range(0, self.nx):
-                alpha_c[:,:,k] = self.Internal.Alpha_Loss[k] + Omega_EL[k] + gamma_wall[:,:,k]
+            alpha_c = self.Internal.Alpha_Loss + Omega_EL + gamma_wall
 
         self._test_grid_spacing(alpha_c)
 
@@ -1621,10 +1618,8 @@ class KineticH2:
         # Compute Alpha_H2_H for inputed fH, if it is needed and has not
         #   already been computed with the present input parameters
 
-        self.Internal.Alpha_H2_H = np.zeros((self.nvr, self.nvx, self.nx))
-        for k in range(0, self.nx):
-            Work = fH[:,:,k].reshape((self.nvr*self.nvx), order='F')
-            self.Internal.Alpha_H2_H[:,:,k] = (self.Internal.SIG_H2_H @ Work).reshape(self.Internal.Alpha_H2_H[:,:,k].shape, order='F')
+        fH_columns = fH.reshape((self.nvr*self.nvx, self.nx), order='F')
+        self.Internal.Alpha_H2_H = (self.Internal.SIG_H2_H @ fH_columns).reshape((self.nvr, self.nvx, self.nx), order='F')
 
         return
 
@@ -1640,10 +1635,8 @@ class KineticH2:
         if self.ni_correct:
             ni = np.maximum((self.mesh.ne-nHP), 0)
 
-        self.Internal.Alpha_H2_P = np.zeros((self.nvr, self.nvx, self.nx))
-        for k in range(0, self.nx):
-            Work = (self.Internal.fi_hat[:,:,k]*ni[k]).reshape((self.nvr*self.nvx), order='F')
-            self.Internal.Alpha_H2_P[:,:,k] = (self.Internal.SIG_H2_P @ Work).reshape(self.Internal.Alpha_H2_P[:,:,k].shape, order='F')
+        ion_columns = (self.Internal.fi_hat*ni).reshape((self.nvr*self.nvx, self.nx), order='F')
+        self.Internal.Alpha_H2_P = (self.Internal.SIG_H2_P @ ion_columns).reshape((self.nvr, self.nvx, self.nx), order='F')
 
         return
 
