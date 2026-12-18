@@ -2,7 +2,7 @@ from warnings import warn
 
 import numpy as np
 
-from .create_shifted_maxwellian import compensate_distribution
+from .create_shifted_maxwellian import _compensate_all_positions, _velocity_integral
 from .kinetic_mesh import KineticMesh
 from .make_dvr_dvx import VSpace_Differentials
 from .utils import Bound, interp_1d, locate, sval
@@ -183,48 +183,42 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh, do
         fa_reshaped = np.reshape(fa, (mesh_a.vr.size*mesh_a.vx.size, mesh_a.x.size), order = 'F')
         fb_on_xa = np.matmul(weight, fa_reshaped)
 
-        #   Compute desired vx_moment and energy_moments of fb, but on the xa grid
+        #   Compute desired vx_moment and energy_moments of fb, but on the xa grid (left as zero where fa has no density)
         vx_moment_on_xa = np.zeros(mesh_a.x.size)
         energy_moment_on_xa = np.zeros(mesh_a.x.size)
 
-        for k in range(mesh_a.x.size):
-            density_a = np.sum(vdiff_a.dvr_vol*(np.matmul(fa[:,:,k], vdiff_a.dvx)))
-            if density_a > 0:
-                vx_moment_on_xa[k] = np.sqrt(mesh_a.Tnorm)*np.sum(vdiff_a.dvr_vol*(np.matmul(fa[:,:,k], (mesh_a.vx*vdiff_a.dvx)))) / density_a
-                energy_moment_on_xa[k] = mesh_a.Tnorm*np.sum(vdiff_a.dvr_vol*(np.matmul((vdiff_a.vmag_squared*fa[:,:,k]), vdiff_a.dvx))) / density_a
+        density_a = _velocity_integral(fa, vdiff_a)
+        has_density = density_a > 0
+        vx_moment_on_xa[has_density] = np.sqrt(mesh_a.Tnorm)*_velocity_integral(fa*mesh_a.vx[np.newaxis, :, np.newaxis], vdiff_a)[has_density] / density_a[has_density]
+        energy_moment_on_xa[has_density] = mesh_a.Tnorm*_velocity_integral(vdiff_a.vmag_squared[:, :, np.newaxis]*fa, vdiff_a)[has_density] / density_a[has_density]
 
-        # Compute desired moments on xb grid
+        # Compute desired moments on xb grid: at each xb within the xa range, interpolate linearly between the xa points kl and kr
         target_vx = np.zeros(mesh_b.x.size)
         target_energy = np.zeros(mesh_b.x.size)
 
-        for k in range(x_bound.start, x_bound.end+1):
-            position = np.maximum(locate(mesh_a.x, mesh_b.x[k]), 0)
-            kr = np.minimum(position+1, mesh_a.x.size-1)
-            kl = np.minimum(position, kr-1)
+        kb = np.arange(x_bound.start, x_bound.end+1)
+        position = np.maximum(np.atleast_1d(locate(mesh_a.x, mesh_b.x[kb])), 0)
+        kr = np.minimum(position+1, mesh_a.x.size-1)
+        kl = np.minimum(position, kr-1)
 
-            interp_fraction = (mesh_b.x[k] - mesh_a.x[kl]) / (mesh_a.x[kr] - mesh_a.x[kl])
-            fb[:,:,k] = np.reshape((fb_on_xa[:,kl] + interp_fraction*(fb_on_xa[:,kr] - fb_on_xa[:,kl])), fb[:,:,k].shape, order='F')
-            target_vx[k] = vx_moment_on_xa[kl] + interp_fraction*(vx_moment_on_xa[kr] - vx_moment_on_xa[kl])
-            target_energy[k] = energy_moment_on_xa[kl] + interp_fraction*(energy_moment_on_xa[kr] - energy_moment_on_xa[kl])
+        interp_fraction = (mesh_b.x[kb] - mesh_a.x[kl]) / (mesh_a.x[kr] - mesh_a.x[kl])
+        fb[:,:,kb] = np.reshape((fb_on_xa[:,kl] + interp_fraction*(fb_on_xa[:,kr] - fb_on_xa[:,kl])), (mesh_b.vr.size, mesh_b.vx.size, kb.size), order='F')
+        target_vx[kb] = vx_moment_on_xa[kl] + interp_fraction*(vx_moment_on_xa[kr] - vx_moment_on_xa[kl])
+        target_energy[kb] = energy_moment_on_xa[kl] + interp_fraction*(energy_moment_on_xa[kr] - energy_moment_on_xa[kl])
 
-        #   Process each spatial location
-        for k in range(mesh_b.x.size):
-            if target_energy[k] is None:
-                continue
+        #   Process all spatial locations together
 
-            #   Compute nb, Wxb, and Eb - these are the current moments of fb
+        #   Compute nb - the current density of fb at each location. It is kept fixed from here on.
+        #   Locations with nb <= 0 are left as they are.
+        nb = _velocity_integral(fb, vdiff_b)
+        active = np.nonzero(~(nb <= 0))[0]
 
-            nb = np.sum(vdiff_b.dvr_vol*(np.matmul(fb[:,:,k], vdiff_b.dvx)))
-            if nb <= 0:
-                continue
-
-            while True:
-
-                # --- Adjust fb for desired weights ---
-
-                fb[:,:,k], s = compensate_distribution(fb[:,:,k], vdiff_b, mesh_b.vr, mesh_b.vx, np.sqrt(mesh_b.Tnorm), target_vx[k], target_energy[k], nb=nb, assume_pos=False)
-                if s >= 1:
-                    break
+        # --- Adjust fb for desired weights ---
+        #   A location whose correction had to be scaled down to keep fb positive (s < 1) is adjusted again,
+        #   until every location has taken a full correction (s >= 1)
+        while active.size > 0:
+            fb[:,:,active], s = _compensate_all_positions(fb[:,:,active], vdiff_b, mesh_b.vx, np.sqrt(mesh_b.Tnorm), target_vx[active], target_energy[active], nb=nb[active], assume_pos=False)
+            active = active[~(s >= 1)]
 
 
     # --- Test Boundaries ---
@@ -240,9 +234,7 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh, do
 
     # --- Rescale ---
 
-    tot_a = np.zeros(mesh_a.x.size)
-    for k in range(mesh_a.x.size):
-        tot_a[k] = np.sum(vdiff_a.dvr_vol*(np.matmul(fa[:,:,k], vdiff_a.dvx)))
+    tot_a = _velocity_integral(fa, vdiff_a)
 
     tot_b = np.zeros(mesh_b.x.size)
     tot_b[x_bound.slice(0,1)] = interp_1d(mesh_a.x, tot_a, mesh_b.x[x_bound.slice(0,1)], fill_value="extrapolate")
@@ -250,12 +242,14 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh, do
     ii = np.where(fb > 0)
     if ii[0].size > 0:
         min_tot = np.min(np.array(fb[ii]))
-        for k in x_bound.range():
-            tot = np.sum(vdiff_b.dvr_vol*(np.matmul(fb[:,:,k], vdiff_b.dvx)))
-            if tot > min_tot:
-                if debug:
-                    print(prompt + 'Density renormalization factor =' + sval(tot_b[k] / tot))
-                fb[:,:,k] = fb[:,:,k]*tot_b[k]/tot
+        kb = np.arange(x_bound.start, x_bound.end+1)
+        tot = _velocity_integral(fb[:,:,kb], vdiff_b)
+        rescale = tot > min_tot
+        k_rescale = kb[rescale]
+        if debug:
+            for factor in tot_b[k_rescale] / tot[rescale]:
+                print(prompt + 'Density renormalization factor =' + sval(factor))
+        fb[:,:,k_rescale] = fb[:,:,k_rescale]*tot_b[k_rescale]/tot[rescale]
 
 
     # NOTE Plotting/Debugging was here in the original code

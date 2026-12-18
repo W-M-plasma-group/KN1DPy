@@ -36,130 +36,41 @@ def compensate_distribution(f_slice, vdiff, vr, vx, vth, target_vx, target_energ
             Adjusted distribution function
         s : float
             Correction scalar (Used in interp_fvrvxx)
+
+    Notes
+    -------
+        Applies _compensate_all_positions() to this one slice.
     '''
 
-    #NOTE Get nb name checked
-
-    vth_diffs = np.zeros((vr.size, vx.size, 2), float)
-    vrvx_diffs = np.zeros((vr.size, vx.size, 2), float)
-    sign = [1,-1]
-
-    # Compute present moments of Maxwell, WxMax, and EMax (x_moment, energy_moment)
-    vx_moment = vth*np.sum(vdiff.dvr_vol*np.matmul(f_slice, (vx*vdiff.dvx))) / nb
-    energy_moment = (vth**2)*np.sum(vdiff.dvr_vol*np.matmul((vdiff.vmag_squared*f_slice), vdiff.dvx)) / nb
-
-    # Compute weighted function from distribution, padded with zeros
-    weighted_dist = np.zeros((vr.size+2, vx.size+2), dtype=np.float64) #NOTE Check with someone if this name is accurate
-
-    #Shorthand slices for center of padded distribution
-    vr_center = slice(1, vr.size+1)
-    vx_center = slice(1, vx.size+1)
-
-    weighted_dist[vr_center, vx_center] = f_slice*vdiff.volume / nb
-
-    # Used for interp_fvrvxx
-    # Run additional correction if the distribution is not assumed to be positive
-    allow_neg = False
-    if not assume_pos:
-        cutoff = 1.0e-6*np.max(weighted_dist)
-        ii = np.where((abs(weighted_dist) < cutoff) & (abs(weighted_dist) > 0))
-        if ii[0].size > 0:
-            weighted_dist[ii] = 0.0
-
-        if max(weighted_dist[2,:]) <= 0:
-            allow_neg = True
-
-    vx_dist = weighted_dist*vdiff.vx_dvx
-    vr_dist = weighted_dist*vdiff.vr_dvr
-    vth_dist = weighted_dist*vdiff.vth_dvx
-
-    # Compute Ap, Am, Bp, and Bm (0=p 1=m)
-
-    diff_padded = np.roll(vth_dist, shift=1, axis=1) - vth_dist
-    vth_diffs[:,:,0]   = np.copy(diff_padded[vr_center, vx_center])
-
-    diff_padded = -np.roll(vth_dist, shift=-1, axis=1) + vth_dist
-    vth_diffs[:,:,1]   = np.copy(diff_padded[vr_center, vx_center])
-
-    # Indices for pos/neg vx values
-    pos_start = vdiff.vx_pos_start  # First positive vx index
-    pos_end   = vdiff.vx_pos_end    # Last positive vx index
-    neg_start = vdiff.vx_neg_start  # First negative vx index
-    neg_end   = vdiff.vx_neg_end    # Last negative vx index
-
-    vrvx_diffs[:, pos_start+1:pos_end+1, 0] =  vx_dist[vr_center, pos_start+1:pos_end+1] - vx_dist[vr_center, pos_start+2:pos_end+2]
-    vrvx_diffs[:, pos_start, 0]             = -vx_dist[vr_center, pos_start+1]
-    vrvx_diffs[:, neg_end, 0]               =  vx_dist[vr_center, neg_end+1]
-    vrvx_diffs[:, neg_start:neg_end, 0]     = -vx_dist[vr_center, neg_start+2:neg_end+2] + vx_dist[vr_center, neg_start+1:neg_end+1]
-    vrvx_diffs[:,:,0]                      +=  vr_dist[0:vr.size, vx_center]             - vr_dist[vr_center, vx_center     ]
-
-    vrvx_diffs[:, pos_start+1:pos_end+1, 1] = -vx_dist[vr_center, pos_start+3:pos_end+3] + vx_dist[vr_center, pos_start+2:pos_end+2]
-    vrvx_diffs[:, pos_start, 1]             = -vx_dist[vr_center, pos_start+2]
-    vrvx_diffs[:, neg_end, 1]               =  vx_dist[vr_center, neg_end]
-    vrvx_diffs[:, neg_start:neg_end, 1]     =  vx_dist[vr_center, neg_start:neg_end]     - vx_dist[vr_center, neg_start+1:neg_end+1]
-    vrvx_diffs[1:vr.size, :, 1]            +=  vr_dist[2:vr.size+1, vx_center]           - vr_dist[3:vr.size+2, vx_center]
-    vrvx_diffs[0,:,1]                      -=  vr_dist[2, vx_center]
-
-    #   If negative values for weighted distribution must be allowed, then add postive particles to i=0 and negative particles to i=1 (beta is negative here)
-    if allow_neg:
-        vrvx_diffs[0,:,1] = vrvx_diffs[0,:,1] - vr_dist[1,vx_center]
-        vrvx_diffs[1,:,1] = vrvx_diffs[1,:,1] + vr_dist[1,vx_center]
-
-    # Remove padded zeros in weighted distribution
-    weighted_dist = weighted_dist[vr_center,vx_center]
-
-    # Cycle through 4 possibilies of sign(a_Max),sign(b_Max)
-    TB1 = np.zeros(2, float)
-    TB2 = np.zeros(2, float)
-
-    for ia in range(2):
-
-        # Compute TA1, TA2
-        TA1 = vth*np.sum(np.matmul(vth_diffs[:,:,ia], vx))
-        TA2 = (vth**2)*np.sum(vdiff.vmag_squared*vth_diffs[:,:,ia])
-
-        for ib in range(2):
-
-            # Compute TB1, TB2
-            if TB1[ib] == 0:
-                TB1[ib] = vth*np.sum(np.matmul(vrvx_diffs[:,:,ib], vx))
-
-            if TB2[ib] == 0:
-                TB2[ib] = (vth**2)*np.sum(vdiff.vmag_squared*vrvx_diffs[:,:,ib])
-
-            denom = TA2*TB1[ib] - TA1*TB2[ib]
-
-            vrvx_scalar = 0
-            vth_scalar = 0
-            if (denom != 0) and (TA1 != 0):
-                vrvx_scalar = (TA2*(target_vx - vx_moment) - TA1*(target_energy - energy_moment)) / denom
-                vth_scalar = (target_vx - vx_moment - TB1[ib]*vrvx_scalar) / TA1
-
-            do_break = (vth_scalar*sign[ia] > 0) and (vrvx_scalar*sign[ib] > 0)
-                #End While Loops
-            if do_break:
-                break
-        if do_break:
-            break
-
-    correction = vth_diffs[:,:,ia]*vth_scalar + vrvx_diffs[:,:,ib]*vrvx_scalar
-
-    # Additional stuff for interp_fvrvxx
-    s = 1
-    if (not assume_pos) and (not allow_neg):
-        ii = np.nonzero(weighted_dist)
-        if np.size(ii) > 0:
-            s = min(1/np.max(-correction[ii]/weighted_dist[ii]),1)
-
-    f_slice = nb*(weighted_dist + s*correction) / vdiff.volume
-
-    return f_slice, s
+    f, s = _compensate_all_positions(np.asarray(f_slice)[:, :, np.newaxis], vdiff, vx, vth, np.array([target_vx]),
+                                     np.array([target_energy]), nb=np.array([nb]), assume_pos=assume_pos)
+    return f[:, :, 0], s[0]
 
 
-def _compensate_maxwellians(f, vdiff, vx, vth, target_vx, target_energy):
+def _velocity_integral(g, vdiff):
     '''
-    Same compensation scheme as compensate_distribution() with nb=1 and assume_pos=True (the case used by
-    create_shifted_maxwellian), applied to every position at once instead of one slice at a time.
+    Integral over the velocity mesh at every position: sum over i, j of dvr_vol[i]*g[i,j,k]*dvx[j]
+
+    Parameters
+    ----------
+        g : ndarray
+            Quantity on the velocity mesh at each position, shape (nvr, nvx, nk)
+        vdiff : VSpace_Differentials
+            Velocity space differentials
+
+    Returns
+    -------
+        ndarray
+            Integral at each position, shape (nk,)
+    '''
+
+    return np.sum(vdiff.dvr_vol[:, np.newaxis]*np.sum(g*vdiff.dvx[np.newaxis, :, np.newaxis], axis=1), axis=0)
+
+
+def _compensate_all_positions(f, vdiff, vx, vth, target_vx, target_energy, nb = 1, assume_pos = True):
+    '''
+    Custom Compensation scheme to give distributions desired moments, applied to every position at once.
+    Each position is treated exactly as compensate_distribution() treats a single slice.
 
     Parameters
     ----------
@@ -175,24 +86,28 @@ def _compensate_maxwellians(f, vdiff, vx, vth, target_vx, target_energy):
             Target vx moment at each position, shape (nk,)
         target_energy : ndarray
             Target energy moment at each position, shape (nk,)
+        nb : float or ndarray
+            Density factor at each position, scalar or shape (nk,) (Used in interp_fvrvxx)
+        assume_pos : bool
+            Sets whether the function assumes the distributions are positive
+            Defaults to (True)
 
     Returns
     -------
         f : ndarray
             Adjusted distribution functions, shape (nvr, nvx, nk)
+        s : ndarray
+            Correction scalar at each position, shape (nk,) (Used in interp_fvrvxx)
     '''
 
     nvr, nvx, nk = f.shape
-    vx_3d = vx[None, :, None]
-    vmag_squared_3d = vdiff.vmag_squared[:, :, None]
+    nb = np.broadcast_to(np.asarray(nb, dtype=float), (nk,))
+    vx_3d = vx[np.newaxis, :, np.newaxis]
+    vmag_squared_3d = vdiff.vmag_squared[:, :, np.newaxis]
 
-    def vspace_sum(g):
-        # sum over i, j of dvr_vol[i]*g[i,j,k]*dvx[j], for each position k
-        return np.sum(vdiff.dvr_vol[:, None]*np.sum(g*vdiff.dvx[None, :, None], axis=1), axis=0)
-
-    # Compute present moments of each Maxwellian (x_moment, energy_moment), shape (nk,)
-    vx_moment = vth*vspace_sum(f*vx_3d)
-    energy_moment = (vth**2)*vspace_sum(vmag_squared_3d*f)
+    # Compute present moments of each distribution (x_moment, energy_moment), shape (nk,)
+    vx_moment = vth*_velocity_integral(f*vx_3d, vdiff) / nb
+    energy_moment = (vth**2)*_velocity_integral(vmag_squared_3d*f, vdiff) / nb
 
     # Compute weighted function from distribution, padded with zeros in the vr and vx directions
     weighted_dist = np.zeros((nvr+2, nvx+2, nk), dtype=np.float64)
@@ -201,11 +116,22 @@ def _compensate_maxwellians(f, vdiff, vx, vth, target_vx, target_energy):
     vr_center = slice(1, nvr+1)
     vx_center = slice(1, nvx+1)
 
-    weighted_dist[vr_center, vx_center] = f*vdiff.volume[:, :, None]
+    weighted_dist[vr_center, vx_center] = f*vdiff.volume[:, :, np.newaxis] / nb
 
-    vx_dist = weighted_dist*vdiff.vx_dvx[:, :, None]
-    vr_dist = weighted_dist*vdiff.vr_dvr[:, :, None]
-    vth_dist = weighted_dist*vdiff.vth_dvx[:, :, None]
+    # Used for interp_fvrvxx
+    # Run additional correction if the distribution is not assumed to be positive
+    allow_neg = np.zeros(nk, dtype=bool)
+    if not assume_pos:
+        # At each position, zero values below 1e-6 of the largest value (the largest of the padded array, so at least 0)
+        cutoff = 1.0e-6*np.max(weighted_dist, axis=(0, 1))
+        weighted_dist[(abs(weighted_dist) < cutoff) & (abs(weighted_dist) > 0)] = 0.0
+
+        # allow_neg where row 2 of the padded array (the second vr) has no positive value
+        allow_neg = ~np.any(weighted_dist[2, :, :] > 0, axis=0)
+
+    vx_dist = weighted_dist*vdiff.vx_dvx[:, :, np.newaxis]
+    vr_dist = weighted_dist*vdiff.vr_dvr[:, :, np.newaxis]
+    vth_dist = weighted_dist*vdiff.vth_dvx[:, :, np.newaxis]
 
     # Compute Ap, Am, Bp, and Bm (0=p 1=m); each has shape (nvr, nvx, nk)
     # vth_diffs[0][i,j,k] = vth_dist at (i, j-1) minus vth_dist at (i, j); vth_diffs[1] uses (i, j) and (i, j+1)
@@ -232,6 +158,12 @@ def _compensate_maxwellians(f, vdiff, vx, vth, target_vx, target_energy):
     vrvx_diffs[1][:, neg_start:neg_end]     =  vx_dist[vr_center, neg_start:neg_end]     - vx_dist[vr_center, neg_start+1:neg_end+1]
     vrvx_diffs[1][1:nvr, :]                +=  vr_dist[2:nvr+1, vx_center]                - vr_dist[3:nvr+2, vx_center]
     vrvx_diffs[1][0, :]                    -=  vr_dist[2, vx_center]
+
+    #   If negative values for weighted distribution must be allowed, then add postive particles to i=0 and negative particles to i=1 (beta is negative here)
+    #   (only at the positions where allow_neg is set)
+    if np.any(allow_neg):
+        vrvx_diffs[1][0] = np.where(allow_neg, vrvx_diffs[1][0] - vr_dist[1, vx_center], vrvx_diffs[1][0])
+        vrvx_diffs[1][1] = np.where(allow_neg, vrvx_diffs[1][1] + vr_dist[1, vx_center], vrvx_diffs[1][1])
 
     # Remove padded zeros in weighted distribution
     weighted_dist = weighted_dist[vr_center, vx_center]
@@ -275,7 +207,30 @@ def _compensate_maxwellians(f, vdiff, vx, vth, target_vx, target_energy):
     correction = (np.where(ia_k == 0, vth_diffs[0], vth_diffs[1])*vth_scalar
                   + np.where(ib_k == 0, vrvx_diffs[0], vrvx_diffs[1])*vrvx_scalar)
 
-    return (weighted_dist + correction) / vdiff.volume[:, :, None]
+    # Additional stuff for interp_fvrvxx: where negative values are not allowed, scale the correction by
+    # s = min(1/max(-correction/weighted_dist), 1), the max taken over the nonzero cells, so the result stays positive
+    s = np.ones(nk)
+    if not assume_pos:
+        nonzero = weighted_dist != 0
+        limit = ~allow_neg & np.any(nonzero, axis=(0, 1))
+        if np.any(limit):
+            k_limit = np.nonzero(limit)[0]
+            nz = nonzero[:, :, k_limit]
+            ratio = np.where(nz, -correction[:, :, k_limit] / np.where(nz, weighted_dist[:, :, k_limit], 1.0), -np.inf)
+            largest = np.max(ratio, axis=(0, 1))
+            # Where the largest ratio is zero, its sign (+0 or -0) decides between s = 1 and s = -inf. The sign numpy
+            # returns depends on the order the cells are visited, so take it from a max over the nonzero cells of that
+            # position in row order, as the original one-position-at-a-time code did. (Only reached when the correction is exactly zero.)
+            for n in np.nonzero(largest == 0)[0]:
+                k = k_limit[n]
+                nz_k = nonzero[:, :, k]
+                largest[n] = np.max(-correction[:, :, k][nz_k] / weighted_dist[:, :, k][nz_k])
+            s_limit = 1/largest
+            s[limit] = np.where(1 < s_limit, 1.0, s_limit)      # min(s_limit, 1); a NaN stays NaN, as with min()
+
+    f = nb*(weighted_dist + s*correction) / vdiff.volume[:, :, np.newaxis]
+
+    return f, s
 
 
 # NOTE Look at PlasmaPy, specifically plasmapy.formulary.distribution.Maxwellian_velocity_2D
@@ -322,8 +277,8 @@ def create_shifted_maxwellian(vr,vx,Tmaxwell,vx_shift,mu,mol,Tnorm):
         and temperature, Tmaxwell.
 
         In order to insure that Maxwell has the desired vx and T moments when evaluated numerically, a compensation
-        scheme is employed - similar to that used in Interp_fVrVxX. See compensate_distribution(), and
-        _compensate_maxwellians(), which applies the same scheme to all positions at once
+        scheme is employed - similar to that used in Interp_fVrVxX. See _compensate_all_positions(), which
+        applies it to all positions at once
     '''
 
     maxwell = np.zeros((vr.size, vx.size, vx_shift.size), float)
@@ -353,9 +308,9 @@ def create_shifted_maxwellian(vr,vx,Tmaxwell,vx_shift,mu,mol,Tnorm):
     # Target energy density
     target_energy = (vx_shift_set**2) + (3*CONST.Q*T_set / (mol*mu*CONST.H_MASS))
 
-    maxwell_set = _compensate_maxwellians(maxwell_set, vdiff, vx, vth, vx_shift_set, target_energy)
+    maxwell_set, _ = _compensate_all_positions(maxwell_set, vdiff, vx, vth, vx_shift_set, target_energy)
 
-    density = np.sum(vdiff.dvr_vol[:, None]*np.sum(maxwell_set*vdiff.dvx[None, :, None], axis=1), axis=0)
+    density = _velocity_integral(maxwell_set, vdiff)
     maxwell[:, :, k_set] = maxwell_set / density[None, None, :]
 
     return maxwell
