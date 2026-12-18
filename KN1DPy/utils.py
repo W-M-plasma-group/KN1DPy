@@ -356,3 +356,10 @@ def rev_rec(a, subscript, dim_tracker):
             a[i] = rev_rec(a[i], subscript, dim_tracker+1)
         i += 1
     return a
+
+
+def _relative_error(a, b):
+    '''
+    Relative difference of a and b, element by element: |a - b| / max(|a|, |b|)
+    '''
+    return np.abs(a - b) / np.maximum(np.abs(a), np.abs(b))

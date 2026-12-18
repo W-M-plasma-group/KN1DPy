@@ -33,7 +33,7 @@ from .rates.degas2.degas2_rates import (
     degas2_elastic_p_hh, degas2_h2dis, degas2_h2dision, degas2_h2ion, degas2_h2pdis, degas2_h2pdision,
     degas2_h2pdisrec,
 )
-from .utils import KH2Collisions, KHConfig, path_interp_2d, sval
+from .utils import KH2Collisions, KHConfig, _relative_error, path_interp_2d, sval
 
 
 @dataclass
@@ -1001,22 +1001,14 @@ class KineticH2:
 
         nvr, nvx, nx = self.nvr, self.nvx, self.nx
 
-        fSH = np.zeros((nvr,nvx,nx))
-        SH = np.zeros(nx)
-        SP = np.zeros(nx)
-        SHP = np.zeros(nx)
-        ESH = np.zeros((nvr,nx))
-
         if not self.compute_h_source:
-            # Stop Computation, return 0 arrays
-            return fSH, SH, SP, SHP, ESH
+            # Stop Computation, return 0 arrays for fSH, SH, SP, SHP, ESH
+            return np.zeros((nvr,nvx,nx)), np.zeros(nx), np.zeros(nx), np.zeros(nx), np.zeros((nvr,nx))
 
         self._debrief_msg('Computing Velocity Distributions of H products...', 1)
 
         # Set SFCn values for reactions R2, R3, R4, R5, R6, R7, R8, R10
         SFCn = np.zeros((nvr,nvx,nx,8))
-        Vfc = np.zeros((nvr,nvx,nx))
-        Tfc = np.zeros((nvr,nvx,nx))
         magV = np.sqrt(self.Internal.vr2vx2)
 
         # Generate Lookup Table
@@ -1028,11 +1020,9 @@ class KineticH2:
         Rn = np.array([2, 3, 4, 5, 6, 7, 8, 10])
         for reaction in Rn:
             ii = nFC[reaction]
-            Tfc[0,0,:] = 0.25*(Emax[:,ii] - Emin[:,ii]) / self.mesh.Tnorm # Franck-Condon 'effective temperature'
-            Vfc[0,0,:] = np.sqrt(Eave[:,ii] / self.mesh.Tnorm) # Velocity corresponding to Franck-Condon 'mean evergy'
-            for k in range(nx):
-                Vfc[:,:,k] = Vfc[0,0,k]
-                Tfc[:,:,k] = Tfc[0,0,k]
+            # Both depend on x only: Tfc[k], Vfc[k]
+            Tfc = 0.25*(Emax[:,ii] - Emin[:,ii]) / self.mesh.Tnorm # Franck-Condon 'effective temperature'
+            Vfc = np.sqrt(Eave[:,ii] / self.mesh.Tnorm) # Velocity corresponding to Franck-Condon 'mean evergy'
 
             if reaction <= 6:
                 # For R2-R6, the Franck-Condon 'mean energy' is taken equal to Eave
@@ -1053,41 +1043,35 @@ class KineticH2:
 
 
         if self.compute_errors:
-            self.Errors.vbar_error = np.zeros(nx)
             # Test: The average speed of a non-shifted maxwellian should be 2*Vth*sqrt(Ti(x)/Tnorm)/sqrt(!pi)
             TFC = np.min(Eave[0,:]) + ((np.max(Eave[0,:]) - np.min(Eave[0,:]))*np.arange(0, nx) / (nx - 1))
             vx_shift = np.zeros_like(TFC)
             Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, TFC, vx_shift, self.mu, 1, self.mesh.Tnorm)
             vbar_test = self.vth*np.sqrt(self.Internal.vr2vx2[:,:,0])
 
-            for k in range(nx):
-                vbar = np.sum(self.dvr_vol*((vbar_test*Maxwell[:,:,k]) @ self.dvx))
-                vbar_exact = 2*self.vth*np.sqrt(TFC[k] / self.mesh.Tnorm) / np.sqrt(np.pi)
-                self.Errors.vbar_error[k] = np.abs(vbar - vbar_exact) / vbar_exact
+            vbar = _velocity_integral(vbar_test[:,:,None]*Maxwell, self.vdiff)
+            vbar_exact = 2*self.vth*np.sqrt(TFC / self.mesh.Tnorm) / np.sqrt(np.pi)
+            self.Errors.vbar_error = np.abs(vbar - vbar_exact) / vbar_exact
             self._debrief_msg('Maximum Vbar error over FC energy range = '+sval(np.max(self.Errors.vbar_error)), 0)
 
         # Compute atomic hydrogen source distribution function
         # using normalized FC source distributions SFCn
         SH_coef = self.mesh.ne*nH2
-        fSH_calc = lambda k,x : self.Internal.sigv[k,x]*SFCn[:,:,k,nFC[x]]  # noqa: E731
-        for k in range(nx):
-
-            fSH[:,:,k] = SH_coef[k]*(2*fSH_calc(k,2) + 2*fSH_calc(k,3) + fSH_calc(k,4) + 2*fSH_calc(k,5) + 2*fSH_calc(k,6))
-
-            fSH[:,:,k] += self.mesh.ne[k]*nHP[k]*(fSH_calc(k,7) + fSH_calc(k,8) + 2*fSH_calc(k,10))
+        sigv = self.Internal.sigv
+        fSH_calc = lambda x : sigv[:,x]*SFCn[:,:,:,nFC[x]]  # noqa: E731     fSH_calc(x)[i,j,k] = sigv[k,x]*SFCn[i,j,k,nFC[x]]
+        fSH = SH_coef*(2*fSH_calc(2) + 2*fSH_calc(3) + fSH_calc(4) + 2*fSH_calc(5) + 2*fSH_calc(6))
+        fSH += self.mesh.ne*nHP*(fSH_calc(7) + fSH_calc(8) + 2*fSH_calc(10))
 
         # Compute total H and H(+) sources
         SH = _velocity_integral(fSH, self.vdiff)
-        for k in range(nx):
-            SP[k] = SH_coef[k]*self.Internal.sigv[k,4] + self.mesh.ne[k]*nHP[k]*(self.Internal.sigv[k,7] + self.Internal.sigv[k,8] + 2*self.Internal.sigv[k,9])
+        SP = SH_coef*sigv[:,4] + self.mesh.ne*nHP*(sigv[:,7] + sigv[:,8] + 2*sigv[:,9])
 
         # Compute total HP source
         SHP = SH_coef*self.Internal.sigv[:,1]
 
         # Compute energy distribution of H source
-        for k in range(nx):
-            ESH[:,k] = (self.Eaxis*fSH[:,self.vx_pos[0],k]*self.dvr_vol_h_order) / self.dEaxis
-            ESH[:,k] = ESH[:,k] / np.max(ESH[:,k])
+        ESH = self.Eaxis[:,None]*fSH[:,self.vx_pos[0],:]*self.dvr_vol_h_order[:,None] / self.dEaxis[:,None]
+        ESH = ESH / np.max(ESH, axis=0)
 
         # Compute Source Error
         if self.compute_errors:
@@ -1095,15 +1079,12 @@ class KineticH2:
             self._debrief_msg('Computing Source Error', 1)
             # Test Mass Balance
             # The relationship, 2 dGammaxH2/dx - 2 SH2 + SH + SP + 2 nHp x Nuloss = 0, should be satisfied.
-            dGammaxH2dx = np.zeros(nx-1)
-            SH_p = np.zeros(nx-1)
-            for k in range(nx-1):
-                dGammaxH2dx[k] = (GammaxH2[k+1] - GammaxH2[k]) / (self.mesh.x[k+1] - self.mesh.x[k])
-            for k in range(nx-1):
-                SH_p[k] = 0.5*(SH[k+1] + SP[k+1] + 2*self.NuLoss[k+1]*nHP[k+1] - 2*SH2[k+1] + SH[k] + SP[k] + 2*self.NuLoss[k]*nHP[k] - 2*SH2[k])
+            dGammaxH2dx = np.diff(GammaxH2) / np.diff(self.mesh.x)
+            source = SH + SP + 2*self.NuLoss*nHP - 2*SH2
+            SH_p = 0.5*(source[1:] + source[:-1])
             max_source = np.max(np.array([SH, 2*SH2]))
-            for k in range(nx-1):
-                Source_Error[k] = np.abs(2*dGammaxH2dx[k] + SH_p[k]) / np.max(np.abs(np.array([2*dGammaxH2dx[k], SH_p[k], max_source])))
+            largest_term = np.maximum(np.maximum(np.abs(2*dGammaxH2dx), np.abs(SH_p)), np.abs(max_source))
+            Source_Error[:-1] = np.abs(2*dGammaxH2dx + SH_p) / largest_term
             if self.debrief > 0:
                 print(self.prompt, 'Maximum Normalized Source_error =', np.max(Source_Error))
 
@@ -1601,9 +1582,8 @@ class KineticH2:
 
             if self.Do_Alpha_CX_Test: # NOTE Not tested/implemented
                 Alpha_CX_Test = sigmav_cx_hh(THP_mu, self.Internal.EH2_P) / self.vth
-                for k in range(0, self.nx):
-                    Alpha_CX_Test[:,:,k] = Alpha_CX_Test[:,:,k]*nHP[k]
-                    print('Compare alpha_cx and alpha_cx_test')
+                Alpha_CX_Test = Alpha_CX_Test*nHP
+                print('Compare alpha_cx and alpha_cx_test')
 
         return
 
@@ -1648,76 +1628,50 @@ class KineticH2:
     def _compute_final_errors(self, results, SH2, Beta_CX_sum, Swall_sum, m_sums, alpha_c, collision_freqs):
 
         # Compute Mesh Errors
-        self.Errors.mesh_error = np.zeros((self.nvr,self.nvx,self.nx))
-        max_mesh_error = 0.0
-        min_mesh_error = 0.0
+        fH2, vdiff = results.fH2, self.vdiff
+        vx = self.mesh.vx[None,:,None]      # vx[0,j,0], so that (vx*fH2)[i,j,k] = vx[j]*fH2[i,j,k]
+
         mtest = 5
+        self.Errors.mesh_error = np.zeros((self.nvr,self.nvx,self.nx))
         moment_error = np.zeros((self.nx,mtest))
-        max_moment_error = np.zeros(mtest)
-        self.Errors.C_Error = np.zeros(self.nx)
         self.Errors.CX_Error = np.zeros(self.nx)
         Wall_error = np.zeros(self.nx)
         self.Errors.H2_H2_error = np.zeros((self.nx, 3))
         H2_H_error = np.zeros((self.nx, 3))
         H2_P_error = np.zeros((self.nx, 3))
-        max_H2_H2_error = np.zeros(3)
-        max_H2_H_error = np.zeros(3)
-        max_H2_P_error = np.zeros(3)
 
         if self.debrief > 1:
             print(self.prompt, 'Computing Collision Operator, Mesh, and Moment Normalized Errors')
 
         Sloss2 = self.vth*self.Internal.Alpha_Loss*results.nH2
-        for k in range(0, self.nx):
-            self.Errors.C_Error[k] = np.abs(results.Sloss[k] - Sloss2[k])/np.max(np.abs(np.array([results.Sloss[k], Sloss2[k]])))
+        self.Errors.C_Error = _relative_error(results.Sloss, Sloss2)
 
         # Test conservation of particles for charge exchange operator
         if self.COLLISIONS.H2_P_CX:
-            for k in range(0, self.nx):
-                CX_A = np.sum(self.dvr_vol*((self.Internal.Alpha_CX[:,:,k]*results.fH2[:,:,k]) @ self.dvx))
-                CX_B = np.sum(self.dvr_vol*(Beta_CX_sum[:,:,k] @ self.dvx))
-                self.Errors.CX_Error[k] = np.abs(CX_A - CX_B)/np.max(np.abs(np.array([CX_A, CX_B])))
+            CX_A = _velocity_integral(self.Internal.Alpha_CX*fH2, vdiff)
+            CX_B = _velocity_integral(Beta_CX_sum, vdiff)
+            self.Errors.CX_Error = _relative_error(CX_A, CX_B)
 
         # Test conservation of particles for wall collision operator
         if np.sum(self.mesh.PipeDia) > 0: #NOTE Not Tested Yet
-            for k in range(0, self.nx):
-                Wall_A = results.WallH2[k]
-                Wall_B = np.sum(self.dvr_vol*(Swall_sum[:,:,k] @ self.dvx))
-                if np.max(np.abs(np.array([Wall_A, Wall_B]))) > 0:
-                    Wall_error[k] = np.abs(Wall_A - Wall_B)/np.max(np.abs(np.array([Wall_A, Wall_B])))
+            Wall_A = results.WallH2
+            Wall_B = _velocity_integral(Swall_sum, vdiff)
+            k = np.maximum(np.abs(Wall_A), np.abs(Wall_B)) > 0      # positions with a wall flux; the error stays 0 elsewhere
+            Wall_error[k] = _relative_error(Wall_A[k], Wall_B[k])
 
         # Test conservation of particles, x momentum, and total energy of elastic collision operators
-        for m in range(0, 3):
-            for k in range(0, self.nx):
-                if m < 2:
-                    TfH2 = np.sum(self.dvr_vol*(results.fH2[:,:,k] @ (self.dvx*(self.mesh.vx**m))))
-                else:
-                    TfH2 = np.sum(self.dvr_vol*((self.Internal.vr2vx2[:,:,k]*results.fH2[:,:,k]) @ self.dvx))
+        for m, weight in enumerate([1, vx, self.Internal.vr2vx2]):
+            TfH2 = _velocity_integral(weight*fH2, vdiff)
+            if self.COLLISIONS.H2_H2_EL:
+                self.Errors.H2_H2_error[:,m] = _relative_error(TfH2, _velocity_integral(weight*m_sums.H2_H2, vdiff))
+            if self.COLLISIONS.H2_H_EL:
+                H2_H_error[:,m] = _relative_error(TfH2, _velocity_integral(weight*m_sums.H2_H, vdiff))
+            if self.COLLISIONS.H2_P_EL:
+                H2_P_error[:,m] = _relative_error(TfH2, _velocity_integral(weight*m_sums.H2_P, vdiff))
 
-                if self.COLLISIONS.H2_H2_EL:
-                    if m < 2:
-                        TH2_H2 = np.sum(self.dvr_vol*(m_sums.H2_H2[:,:,k] @ (self.dvx*(self.mesh.vx**m))))
-                    else:
-                        TH2_H2 = np.sum(self.dvr_vol*((self.Internal.vr2vx2[:,:,k]*m_sums.H2_H2[:,:,k]) @ self.dvx))
-                    self.Errors.H2_H2_error[k,m] = np.abs(TfH2 - TH2_H2)/np.max(np.abs(np.array([TfH2, TH2_H2])))
-
-                if self.COLLISIONS.H2_H_EL:
-                    if m < 2:
-                        TH2_H = np.sum(self.dvr_vol*(m_sums.H2_H[:,:,k] @ (self.dvx*(self.mesh.vx**m))))
-                    else:
-                        TH2_H = np.sum(self.dvr_vol*((self.Internal.vr2vx2[:,:,k]*m_sums.H2_H[:,:,k]) @ self.dvx))
-                    H2_H_error[k,m] = np.abs(TfH2 - TH2_H)/np.max(np.abs(np.array([TfH2, TH2_H])))
-
-                if self.COLLISIONS.H2_P_EL:
-                    if m < 2:
-                        TH2_P = np.sum(self.dvr_vol*(m_sums.H2_P[:,:,k] @ (self.dvx*(self.mesh.vx**m))))
-                    else:
-                        TH2_P = np.sum(self.dvr_vol*((self.Internal.vr2vx2[:,:,k]*m_sums.H2_P[:,:,k]) @ self.dvx))
-                    H2_P_error[k,m] = np.abs(TfH2 - TH2_P)/np.max(np.abs(np.array([TfH2, TH2_P])))
-
-            max_H2_H2_error[m] = np.max(self.Errors.H2_H2_error[:,m])
-            max_H2_H_error[m] = np.max(H2_H_error[:,m])
-            max_H2_P_error[m] = np.max(H2_P_error[:,m])
+        max_H2_H2_error = np.max(self.Errors.H2_H2_error, axis=0)
+        max_H2_H_error = np.max(H2_H_error, axis=0)
+        max_H2_P_error = np.max(H2_P_error, axis=0)
 
         if self.CI_Test:
             # Compute Momentum transfer rate via full collision integrals for charge exchange and mixed elastic scattering
@@ -1729,95 +1683,65 @@ class KineticH2:
                 _Sig[:] = (self.Internal.v_v*sigma_cx_hh(self.Internal.v_v2*(CONST.H_MASS*(self.vth**2)/CONST.Q))).reshape(_Sig.shape, order='F')
                 SIG_VX_CX = np.zeros((self.nvr*self.nvx,self.nvr*self.nvx))
                 SIG_VX_CX[:] = (self.Internal.Vr2pidVrdVx*self.Internal.vx_vx*((_Sig @ self.dtheta).reshape(self.Internal.vx_vx.shape, order='F'))).reshape(SIG_VX_CX.shape, order='F')
-                alpha_vx_cx = np.zeros((self.nvr,self.nvx,self.nx))
+                ion_columns = (results.nHP*self.Internal.fHp_hat).reshape((self.nvr*self.nvx, self.nx), order='F')
+                alpha_vx_cx = (SIG_VX_CX @ ion_columns).reshape((self.nvr, self.nvx, self.nx), order='F')
 
-                for k in range(0, self.nx):
-                    Work = (results.nHP[k]*self.Internal.fHp_hat[:,:,k]).reshape((self.nvr*self.nvx), order='F')
-                    alpha_vx_cx[:,:,k] = (SIG_VX_CX @ Work).reshape(alpha_vx_cx[:,:,k].shape, order='F')
-
-                RxCI_CX = np.zeros(self.nx)
-                for k in range(0, self.nx):
-                    RxCI_CX[k] = -(2*self.mu*CONST.H_MASS)*(self.vth**2)*np.sum(self.dvr_vol*((alpha_vx_cx[:,:,k]*results.fH2[:,:,k]) @ self.dvx))
+                RxCI_CX = -(2*self.mu*CONST.H_MASS)*(self.vth**2)*_velocity_integral(alpha_vx_cx*fH2, vdiff)
 
                 norm = np.max(np.abs(np.array([self.Output.RxH2CX, RxCI_CX])))
-                CI_CX_error = np.zeros(self.nx)
-                for k in range(0, self.nx):
-                    CI_CX_error[k] = np.abs(self.Output.RxH2CX[k] - RxCI_CX[k])/norm
+                CI_CX_error = np.abs(self.Output.RxH2CX - RxCI_CX) / norm
 
                 print(self.prompt,'Maximum normalized momentum transfer error in CX collision operator: ', sval(np.max(CI_CX_error)))
 
             if self.COLLISIONS.H2_P_EL: # P -> H2 momentum transfer via full collision integral
-                RxCI_P_H2 = np.zeros(self.nx)
-                for k in range(0, self.nx):
-                    RxCI_P_H2[k] = -(1/3)*(2*self.mu*CONST.H_MASS)*(self.vth**2)*np.sum(self.dvr_vol*((self.Internal.Alpha_H2_P[:,:,k] * results.fH2[:,:,k]) @ self.dvx))
+                RxCI_P_H2 = -(1/3)*(2*self.mu*CONST.H_MASS)*(self.vth**2)*_velocity_integral(self.Internal.Alpha_H2_P*fH2, vdiff)
 
                 norm = np.max(np.abs(np.array([self.Output.RxP_H2, RxCI_P_H2])))
-                CI_P_H2_error = np.zeros(self.nx)
-                for k in range(0, self.nx):
-                    CI_P_H2_error[k] = np.abs(self.Output.RxP_H2[k] - RxCI_P_H2[k])/norm
+                CI_P_H2_error = np.abs(self.Output.RxP_H2 - RxCI_P_H2) / norm
 
                 print(self.prompt, 'Maximum normalized momentum transfer error in P -> H2 elastic BKG collision operator: ', sval(np.max(CI_P_H2_error)))
 
             if self.COLLISIONS.H2_H_EL: # H -> H2 momentum transfer via full collision integral
-                RxCI_H_H2 = np.zeros(self.nx)
-                for k in range(0, self.nx):
-                    RxCI_H_H2[k] = -(1/3)*(2*self.mu*CONST.H_MASS)*(self.vth**2)*np.sum(self.dvr_vol*((self.Internal.Alpha_H2_H[:,:,k]*results.fH2[:,:,k]) @ self.dvx))
+                RxCI_H_H2 = -(1/3)*(2*self.mu*CONST.H_MASS)*(self.vth**2)*_velocity_integral(self.Internal.Alpha_H2_H*fH2, vdiff)
 
                 norm = np.max(np.abs(np.array([self.Output.RxH_H2, RxCI_H_H2])))
-                CI_H_H2_error = np.zeros(self.nx)
-                for k in range(0, self.nx):
-                    CI_H_H2_error[k] = np.abs(self.Output.RxH_H2[k] - RxCI_H_H2[k])/norm
+                CI_H_H2_error = np.abs(self.Output.RxH_H2 - RxCI_H_H2) / norm
 
                 print(self.prompt, 'Maximum normalized momentum transfer error in H -> H2 elastic BKG collision operator: ', sval(np.max(CI_H_H2_error)))
 
             if self.COLLISIONS.H2_H2_EL: # H2 -> H2 perp/parallel energy transfer via full collision integral
-                Epara_Perp_CI = np.zeros(self.nx)
-                for k in range(0, self.nx):
-                    Work = results.fH2[:,:,k].reshape((self.nvr*self.nvx), order='F')
-                    Alpha_H2_H2 = (self.Internal.SIG_H2_H2 @ Work).reshape((self.nvr,self.nvx), order='F')
-                    Epara_Perp_CI[k] = 0.5*(2*self.mu*CONST.H_MASS)*(self.vth**3)*np.sum(self.dvr_vol*((Alpha_H2_H2*results.fH2[:,:,k]) @ self.dvx))
+                fH2_columns = fH2.reshape((self.nvr*self.nvx, self.nx), order='F')
+                Alpha_H2_H2 = (self.Internal.SIG_H2_H2 @ fH2_columns).reshape((self.nvr, self.nvx, self.nx), order='F')
+                Epara_Perp_CI = 0.5*(2*self.mu*CONST.H_MASS)*(self.vth**3)*_velocity_integral(Alpha_H2_H2*fH2, vdiff)
 
                 norm = np.max(np.abs(np.array([self.Output.Epara_PerpH2_H2, Epara_Perp_CI])))
-                CI_H2_H2_error = np.zeros(self.nx)
-                for k in range(0, self.nx):
-                    CI_H2_H2_error[k] = np.abs(self.Output.Epara_PerpH2_H2[k] - Epara_Perp_CI[k])/norm
+                CI_H2_H2_error = np.abs(self.Output.Epara_PerpH2_H2 - Epara_Perp_CI) / norm
 
                 print(self.prompt, 'Maximum normalized perp/parallel energy transfer error in H2 -> H2 elastic BKG collision operator: ', sval(np.max(CI_H2_H2_error)))
 
         # Mesh Point Error based on fH2 satisfying Boltzmann equation
-        T1 = np.zeros((self.nvr,self.nvx,self.nx))
-        T2 = np.zeros((self.nvr,self.nvx,self.nx))
-        T3 = np.zeros((self.nvr,self.nvx,self.nx))
-        T4 = np.zeros((self.nvr,self.nvx,self.nx))
-        T5 = np.zeros((self.nvr,self.nvx,self.nx))
-        T6 = np.zeros((self.nvr,self.nvx,self.nx))
-        for k in range(0, self.nx-1):
-            for j in range(0, self.nvx):
-                T1[:,j,k] = 2*self.mesh.vx[j]*(results.fH2[:,j,k+1] - results.fH2[:,j,k])/(self.mesh.x[k+1] - self.mesh.x[k])
-            T2[:,:,k] = self.Internal.fw_hat[:,:]*(SH2[k+1] + SH2[k])/self.vth
-            T3[:,:,k] = Beta_CX_sum[:,:,k+1] + Beta_CX_sum[:,:,k]
-            T4[:,:,k] = alpha_c[:,:,k+1]*results.fH2[:,:,k+1] + alpha_c[:,:,k]*results.fH2[:,:,k]
-            T5[:,:,k] = collision_freqs.H2_P[k+1]*m_sums.H2_P[:,:,k+1] + collision_freqs.H2_H[k+1]*m_sums.H2_H[:,:,k+1] + collision_freqs.H2_H2[k+1]*m_sums.H2_H2[:,:,k+1] + \
-                    collision_freqs.H2_P[k]*m_sums.H2_P[:,:,k] + collision_freqs.H2_H[k]*m_sums.H2_H[:,:,k] + collision_freqs.H2_H2[k]*m_sums.H2_H2[:,:,k]
-            T6[:,:,k] = Swall_sum[:,:,k+1] + Swall_sum[:,:,k]
-            self.Errors.mesh_error[:,:,k] = np.abs(T1[:,:,k] - T2[:,:,k] - T3[:,:,k] + T4[:,:,k] - T5[:,:,k] - T6[:,:,k])/ \
-                                np.max(np.abs(np.array([T1[:,:,k], T2[:,:,k], T3[:,:,k], T4[:,:,k], T5[:,:,k], T6[:,:,k]])))
+        # The terms of the mesh equation on each interval k (between x[k] and x[k+1]), so nx-1 of them
+        dx = np.diff(self.mesh.x)
+        both_ends = lambda g : g[:,:,1:] + g[:,:,:-1]  # noqa: E731     g[k+1] + g[k]
+        T1 = 2*vx*(fH2[:,:,1:] - fH2[:,:,:-1]) / dx
+        T2 = self.Internal.fw_hat[:,:,None]*(SH2[1:] + SH2[:-1]) / self.vth
+        T3 = both_ends(Beta_CX_sum)
+        T4 = both_ends(alpha_c*fH2)
+        T5 = both_ends(collision_freqs.H2_P*m_sums.H2_P + collision_freqs.H2_H*m_sums.H2_H + collision_freqs.H2_H2*m_sums.H2_H2)
+        T6 = both_ends(Swall_sum)
+
+        largest_term = np.max(np.abs([T1, T2, T3, T4, T5, T6]), axis=(0,1,2))       # over terms, vr and vx
+        self.Errors.mesh_error[:,:,:-1] = np.abs(T1 - T2 - T3 + T4 - T5 - T6) / largest_term
         ave_mesh_error = np.sum(self.Errors.mesh_error) / np.size(self.Errors.mesh_error)
         max_mesh_error = np.max(self.Errors.mesh_error)
         min_mesh_error = np.min(self.Errors.mesh_error[:,:,0:self.nx-1])  # noqa: F841
 
         # Moment Error
         for m in range(0, mtest):
-            for k in range(0, self.nx - 1):
-                MT1 = np.sum(self.dvr_vol*(T1[:,:,k] @ (self.dvx*(self.mesh.vx**m))))
-                MT2 = np.sum(self.dvr_vol*(T2[:,:,k] @ (self.dvx*(self.mesh.vx**m))))
-                MT3 = np.sum(self.dvr_vol*(T3[:,:,k] @ (self.dvx*(self.mesh.vx**m))))
-                MT4 = np.sum(self.dvr_vol*(T4[:,:,k] @ (self.dvx*(self.mesh.vx**m))))
-                MT5 = np.sum(self.dvr_vol*(T5[:,:,k] @ (self.dvx*(self.mesh.vx**m))))
-                MT6 = np.sum(self.dvr_vol*(T6[:,:,k] @ (self.dvx*(self.mesh.vx**m))))
-                #NOTE This is correct for the original code, but is it correct mathematically?
-                moment_error[k,m] = np.abs(MT1 - MT2 - MT3 + MT4 - MT5 - MT6) / np.max(np.abs(np.array([MT1, MT2, MT3, MT4, MT5, MT6])))
-            max_moment_error[m] = np.max(moment_error[:,m])
+            MT1, MT2, MT3, MT4, MT5, MT6 = [_velocity_integral(vx**m*T, vdiff) for T in (T1, T2, T3, T4, T5, T6)]
+            #NOTE This is correct for the original code, but is it correct mathematically?
+            moment_error[:-1,m] = np.abs(MT1 - MT2 - MT3 + MT4 - MT5 - MT6) / np.max(np.abs([MT1, MT2, MT3, MT4, MT5, MT6]), axis=0)
+        max_moment_error = np.max(moment_error, axis=0)
 
         # Compute error in qxH2_total
         # qxH2_total2 total neutral heat flux profile (watts m^-2)
@@ -1828,18 +1752,14 @@ class KineticH2:
         #
         #    This should agree with qxH2_total if the definitions of nH2, pH2, piH2_xx,
         #    TH2, VxH2, and qxH2 are coded correctly.
-        qxH2_total2 = np.zeros(self.nx)
-        for k in range(0, self.nx):
-            qxH2_total2[k] = 0.5*(2*self.mu*CONST.H_MASS)*(self.vth**3)*np.sum(self.dvr_vol*((self.Internal.vr2vx2[:,:,k]*results.fH2[:,:,k]) @ (self.mesh.vx*self.dvx)))
+        qxH2_total2 = 0.5*(2*self.mu*CONST.H_MASS)*(self.vth**3)*_velocity_integral(self.Internal.vr2vx2*vx*fH2, vdiff)
         self.Errors.qxH2_total_error = np.abs(results.qxH2_total - qxH2_total2) / np.max(np.abs(np.array([results.qxH2_total, qxH2_total2])))
 
         # Compute error in QH2_total
         Q1 = np.zeros(self.nx)
         Q2 = np.zeros(self.nx)
-        self.Errors.QH2_total_error = np.zeros(self.nx)
-        for k in range(0, self.nx-1):
-            Q1[k] = (results.qxH2_total[k+1] - results.qxH2_total[k]) / (self.mesh.x[k+1] - self.mesh.x[k])
-            Q2[k] = 0.5*(results.QH2_total[k+1] + results.QH2_total[k])
+        Q1[:-1] = np.diff(results.qxH2_total) / dx
+        Q2[:-1] = 0.5*(results.QH2_total[1:] + results.QH2_total[:-1])
         self.Errors.QH2_total_error = np.abs(Q1 - Q2)/np.max(np.abs(np.array([Q1, Q2])))
 
         if self.debrief > 0:
