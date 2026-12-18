@@ -429,10 +429,7 @@ class KineticH:
             self._debrief_msg('Computing atomic neutral generation#0', 0)
 
             fHG[:,self.vx_pos,0] = fH[:,self.vx_pos,0]
-            for k in range(nx-1):
-                fHG[:,self.vx_pos,k+1] = fHG[:,self.vx_pos,k]*meq_coeffs.A[:,self.vx_pos,k] + meq_coeffs.F[:,self.vx_pos,k]
-            for k in range(nx-1,0,-1):
-                fHG[:,self.vx_neg,k-1] = fHG[:,self.vx_neg,k]*meq_coeffs.C[:,self.vx_neg,k] + meq_coeffs.G[:,self.vx_neg,k]
+            self._sweep_x(fHG, meq_coeffs, meq_coeffs.F[:,self.vx_pos,:-1], meq_coeffs.G[:,self.vx_neg,1:])
 
             # Compute first-flight neutral density profile
             NHG[:,0] = _velocity_integral(fHG, self.vdiff)
@@ -527,10 +524,10 @@ class KineticH:
             # Compute next generation molecular distribution
             OmegaM = collision_freqs.H_H*m_vals.H_H + collision_freqs.H_P*m_vals.H_P + collision_freqs.H_H2*m_vals.H_H2
             fHG[:] = 0
-            for k in range(nx-1):
-                fHG[:,vxp,k+1] = meq_coeffs.A[:,vxp,k]*fHG[:,vxp,k] + meq_coeffs.B[:,vxp,k]*(Beta_CX[:,vxp,k+1] + OmegaM[:,vxp,k+1] + Beta_CX[:,vxp,k] + OmegaM[:,vxp,k])
-            for k in range(nx-1, 0, -1):
-                fHG[:,vxn,k-1] = meq_coeffs.C[:,vxn,k]*fHG[:,vxn,k] + meq_coeffs.D[:,vxn,k]*(Beta_CX[:,vxn,k-1] + OmegaM[:,vxn,k-1] + Beta_CX[:,vxn,k] + OmegaM[:,vxn,k])
+            # The sources come from the previous generation, so they are known at every x before the sweep
+            source_pos = meq_coeffs.B[:,vxp,:-1]*(Beta_CX[:,vxp,1:] + OmegaM[:,vxp,1:] + Beta_CX[:,vxp,:-1] + OmegaM[:,vxp,:-1])
+            source_neg = meq_coeffs.D[:,vxn,1:]*(Beta_CX[:,vxn,:-1] + OmegaM[:,vxn,:-1] + Beta_CX[:,vxn,1:] + OmegaM[:,vxn,1:])
+            self._sweep_x(fHG, meq_coeffs, source_pos, source_neg)
             NHG[:,igen] = _velocity_integral(fHG, self.vdiff)
 
             # Add result to total neutral distribution function
@@ -547,6 +544,31 @@ class KineticH:
                 break
 
         return fH, nH, fHG, NHG, Beta_CX_sum, m_sums, igen
+
+
+    def _sweep_x(self, f, meq_coeffs, source_pos, source_neg):
+        '''
+        Solve the mesh equations along x, updating f in place. Each step needs the previous one,
+        so this has to be a loop; the sources do not depend on f and are computed beforehand.
+            vx > 0, starting from f[:,:,0]:    f[k+1] = A[k]*f[k] + source_pos[k]
+            vx < 0, starting from f[:,:,nx-1]: f[k-1] = C[k]*f[k] + source_neg[k-1]
+
+        source_pos, source_neg have shape (nvr, number of vx > 0 or vx < 0, nx-1);
+        the last index k is the interval between x[k] and x[k+1]
+        '''
+
+        vxp, vxn = self.vx_pos, self.vx_neg
+
+        # Pick out the vx > 0 (then vx < 0) part once, rather than at every step
+        A, f_pos = meq_coeffs.A[:,vxp,:], f[:,vxp,:]
+        for k in range(self.nx-1):
+            f_pos[:,:,k+1] = A[:,:,k]*f_pos[:,:,k] + source_pos[:,:,k]
+        f[:,vxp,:] = f_pos
+
+        C, f_neg = meq_coeffs.C[:,vxn,:], f[:,vxn,:]
+        for k in range(self.nx-1, 0, -1):
+            f_neg[:,:,k-1] = C[:,:,k]*f_neg[:,:,k] + source_neg[:,:,k-1]
+        f[:,vxn,:] = f_neg
 
 
     def _compile_results(self, fH, nH, fSH, gamma_wall, alpha_c, Beta_CX_sum, collision_freqs, m_sums):

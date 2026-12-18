@@ -464,10 +464,7 @@ class KineticH2:
             self._debrief_msg('Computing molecular neutral generation#0', 0)
 
             fH2G[:,self.vx_pos,0] = fH2[:,self.vx_pos,0]
-            for k in range(nx-1):
-                fH2G[:,self.vx_pos,k+1] = fH2G[:,self.vx_pos,k]*meq_coeffs.A[:,self.vx_pos,k] + meq_coeffs.F[:,self.vx_pos,k]
-            for k in range(nx-1,0,-1):
-                fH2G[:,self.vx_neg,k-1] = fH2G[:,self.vx_neg,k]*meq_coeffs.C[:,self.vx_neg,k] + meq_coeffs.G[:,self.vx_neg,k]
+            self._sweep_x(fH2G, meq_coeffs, meq_coeffs.F[:,self.vx_pos,:-1], meq_coeffs.G[:,self.vx_neg,1:])
 
             # Compute first-flight neutral density profile
             NH2G[:,0] = _velocity_integral(fH2G, self.vdiff)
@@ -565,10 +562,10 @@ class KineticH2:
             # Compute next generation molecular distribution
             OmegaM = collision_freqs.H2_H2*m_vals.H2_H2 + collision_freqs.H2_P*m_vals.H2_P + collision_freqs.H2_H*m_vals.H2_H
             fH2G[:] = 0
-            for k in range(nx-1):
-                fH2G[:,vxp,k+1] = meq_coeffs.A[:,vxp,k]*fH2G[:,vxp,k] + meq_coeffs.B[:,vxp,k]*(Swall[:,vxp,k+1] + Beta_CX[:,vxp,k+1] + OmegaM[:,vxp,k+1] + Swall[:,vxp,k] + Beta_CX[:,vxp,k] + OmegaM[:,vxp,k])
-            for k in range(nx-1, 0, -1):
-                fH2G[:,vxn,k-1] = meq_coeffs.C[:,vxn,k]*fH2G[:,vxn,k] + meq_coeffs.D[:,vxn,k]*(Swall[:,vxn,k-1] + Beta_CX[:,vxn,k-1] + OmegaM[:,vxn,k-1] + Swall[:,vxn,k] + Beta_CX[:,vxn,k] + OmegaM[:,vxn,k])
+            # The sources come from the previous generation, so they are known at every x before the sweep
+            source_pos = meq_coeffs.B[:,vxp,:-1]*(Swall[:,vxp,1:] + Beta_CX[:,vxp,1:] + OmegaM[:,vxp,1:] + Swall[:,vxp,:-1] + Beta_CX[:,vxp,:-1] + OmegaM[:,vxp,:-1])
+            source_neg = meq_coeffs.D[:,vxn,1:]*(Swall[:,vxn,:-1] + Beta_CX[:,vxn,:-1] + OmegaM[:,vxn,:-1] + Swall[:,vxn,1:] + Beta_CX[:,vxn,1:] + OmegaM[:,vxn,1:])
+            self._sweep_x(fH2G, meq_coeffs, source_pos, source_neg)
             NH2G[:,igen] = _velocity_integral(fH2G, self.vdiff)
 
 
@@ -585,6 +582,31 @@ class KineticH2:
                 break
 
         return fH2, nH2, fH2G, NH2G, Swall_sum, Beta_CX_sum, m_sums, igen
+
+
+    def _sweep_x(self, f, meq_coeffs, source_pos, source_neg):
+        '''
+        Solve the mesh equations along x, updating f in place. Each step needs the previous one,
+        so this has to be a loop; the sources do not depend on f and are computed beforehand.
+            vx > 0, starting from f[:,:,0]:    f[k+1] = A[k]*f[k] + source_pos[k]
+            vx < 0, starting from f[:,:,nx-1]: f[k-1] = C[k]*f[k] + source_neg[k-1]
+
+        source_pos, source_neg have shape (nvr, number of vx > 0 or vx < 0, nx-1);
+        the last index k is the interval between x[k] and x[k+1]
+        '''
+
+        vxp, vxn = self.vx_pos, self.vx_neg
+
+        # Pick out the vx > 0 (then vx < 0) part once, rather than at every step
+        A, f_pos = meq_coeffs.A[:,vxp,:], f[:,vxp,:]
+        for k in range(self.nx-1):
+            f_pos[:,:,k+1] = A[:,:,k]*f_pos[:,:,k] + source_pos[:,:,k]
+        f[:,vxp,:] = f_pos
+
+        C, f_neg = meq_coeffs.C[:,vxn,:], f[:,vxn,:]
+        for k in range(self.nx-1, 0, -1):
+            f_neg[:,:,k-1] = C[:,:,k]*f_neg[:,:,k] + source_neg[:,:,k-1]
+        f[:,vxn,:] = f_neg
 
 
     def _compute_iteration_results(self, fH2):
