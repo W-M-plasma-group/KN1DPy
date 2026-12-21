@@ -976,5 +976,133 @@ Full-source restoration may be appropriate even when physical velocity coverage 
 | 8 Stage interaction | Complete | Partial-domain, scaling and compensated-before-rescale evidence |
 | 9 Representative calls | Complete | `scripts/num009_remap_audit.py`, retained NUM-008/NUM-020 outputs |
 | 10 Correction options | Complete | Recommendations above; no implementation |
-| 11 Focused verification | Complete | 68 focused NUM-009/remapping/NUM-020 tests passed; NUM-009 file 25 passed; final complete suite 436 passed |
+| 11 Focused verification | Complete | NUM-009/NUM-020 and NUM-011 focused tests pass; complete suite 447 passes with 17 warnings |
 | 12 Assessment records | Complete | This section and technical-debt/development-log updates |
+
+## NUM-011: Interpolation boundaries and velocity coverage
+
+**Status:** Face-preflight and optional coverage implementation complete; no universal field-specific spatial interpolation correction adopted. NUM-009, NUM-014, NUM-020 and NUM-022 remain separate.
+
+### Active interpolation inventory
+
+| Path | Quantity | Policy | Scientific assessment |
+|---|---|---|---|
+| `utils.interp_1d` | General wrapper | SciPy `interp1d` defaults: raise outside source domain | NaN is not inherited default; explicit bounds/NaN options are needed. |
+| `KineticMesh` | Ti, Te, density, pipe diameter and fine mesh proxies | Linear extrapolation | Operational profile continuity may be justified, but nonnegative fields should not extrapolate through sign-changing values without field-specific validation. |
+| `kn1d`: NuLoss/GammaHLim | Loss/limit quantities | Wrapper default raise | A destination outside the supplied profile should be an explicit error or separately bounded; no silent fill demonstrated. |
+| `kn1d`: SpH2_hat/vxi | Molecular source and flow | Extrapolation | Source normalization preserves integrals but extrapolated negative source values could be unphysical. |
+| `kn1d`: nHP/THP, SideWallH/GammaxH2 | H profiles and molecular/transport quantities | `np.interp(..., left=0,right=0)` | Zero fill is conservative for unsupported positive source/density fields, but zero temperature is not generally a density policy. |
+| `interp_fvrvxx`: spatial x | Distribution density profile | Source-center-supported range; unsupported destination planes remain zero | Explicit support policy; density target is interpolated only over `x_bound`. |
+| `interp_fvrvxx`: velocity faces | Cylindrical distribution | Face overlap in physical normalized coordinates | Correct cylindrical geometry; center bounds are preflight/warning metadata, not the overlap oracle. |
+
+The original IDL remapper uses the same support boundary, velocity face-overlap and boundary warning structure. It does not report integrated omitted moments.
+
+### Verified spatial behavior
+
+Five focused NUM-011 tests passed.
+
+- Exact source and destination boundaries returned exact values.
+- In-domain nonuniform-grid linear interpolation was exact for the test profile.
+- The wrapper default raised `ValueError` at -0.25 below x=0.
+- Explicit NaN fill returned NaN outside and finite values inside.
+- Linear extrapolation gave 3.5 at -0.25 and 0.5 at 1.25.
+- Explicit zero fill and `np.interp(left=0,right=0)` agreed.
+- Extrapolating `(1-x)` at 1.5 and 2.0 produced negative values.
+
+No universal spatial defect was established. Extrapolation is not appropriate for every nonnegative source or density field; boundary/field policy belongs at each call site.
+
+### Velocity warning limits
+
+The existing criterion uses a boundary value relative to the global peak:
+
+\[
+|f_b(\text{boundary face})|>0.005 f_{b,\max}.
+\]
+
+Independent face-moment cases demonstrated:
+
+| Case | Boundary/peak | Warning | Omitted density/momentum/energy |
+|---|---:|---:|---:|
+| Dense excluded axial tail | 1e-6/100 | False | 100%/100%/100% |
+| Nearly complete constant domain | 1/1 | True | 0%/0%/0% |
+
+Thus the warning can be both a false negative and a false positive for integrated coverage.
+
+### Production relevance
+
+Saved retained-state fractions:
+
+| Retained case/stage | Geometric common fraction | Absolute common content fraction |
+|---|---:|---:|
+| C-Mod Janev fHM | 0.02657 | 0.973568 |
+| MAST-U Janev fHM | 0.03943 | 0.858897 |
+| MAST-U AMJUEL/HYDHEL fHM | 0.06039 | 0.865698 |
+| C-Mod refined AMJUEL/HYDHEL fHM | 0.03212 | 0.754416 |
+
+The fH2A/fSHA saved states are nearly complete common-domain support in the retained output. These are saved-state estimates, not per-call input snapshots.
+
+No targeted solver rerun was needed. NUM-009 already established that restoring density can conceal this truncation and does not restore excluded higher moments.
+
+### Recommended correction
+
+No universal interpolation policy change is recommended.
+
+Add diagnostics rather than changing boundary values:
+
+- explicit field-specific policy metadata;
+- source/destination radial and axial face bounds;
+- signed and absolute retained particle fractions;
+- signed and absolute axial-momentum fractions;
+- exact and center-weighted kinetic-energy fractions;
+- retained distribution warning and no-loss classification.
+
+The existing 0.005 rule should remain a compatibility warning, not a loss threshold or error criterion.
+
+### Center-preflight and integrated-coverage assessment
+
+The public `_get_interpolation_bounds` implementation tests whether at least one destination center is within the source center range. It does not test radial/axial face overlap. In the controlled synthetic case, source radial faces `[0,1,2]` and destination radial faces `[1.5,1.7,2.0]` have a geometric intersection, but destination center `[1.6,1.8]` data do not enter the source center range `[0.5,1.5]`; the public preflight raises before `_raw_velocity_projection`. Axial grids have the same limitation.
+
+This is a genuine generalized-grid preflight defect. It is not demonstrated in retained C-Mod/MAST-U completed remaps: every checked fHM/fH2A/fSHA stage had at least one destination center within the source center range in both radial and axial normalized coordinates. Genuinely disjoint face domains are distinct and can be handled through the face-supported zero projection plus NUM-009 density failure.
+
+A minimal approved follow-up would replace the preflight semantic by face-based support detection:
+
+1. Reconstruct source and destination radial/axial faces.
+2. Determine each destination face interval with positive geometric intersection.
+3. Preserve the destination spatial `x_bound` separately.
+4. Use face support only for warning and diagnostic boundaries.
+5. Keep `_raw_velocity_projection` as the source of truth for raw transfer.
+6. Preserve `DensityRescaleError` and NUM-009 target semantics for unreachable or numerically impossible densities.
+
+No production preflight change is adopted in this assessment.
+
+The reusable coverage helper in `scripts/num011_interpolation_boundary_audit.py` reports:
+
+- exact signed and absolute density;
+- exact signed and absolute axial momentum;
+- exact signed and absolute kinetic energy;
+- exact and center-weighted source/retained densities and energies;
+- signed and absolute retention fractions when denominators are nonzero.
+
+It costs `O(N_source_cells*N_destination_cells)` for direct independent intersection enumeration, while the existing NUM-008 weight matrix can supply overlapping volume information at matrix cost. It is suitable for optional diagnostics or one-time validation, not unconditional per-iteration overhead. It should not introduce a loss threshold or automatic grid refinement.
+
+### Implemented preflight and coverage interface
+
+`interp_fvrvxx(..., coverage=True)` returns `(fb, coverage_report)`; ordinary calls preserve the ndarray return. The report is pre-compensation and pre-density-rescaling. It includes source/destination normalized velocity volumes, geometric overlap fractions in source/destination normalized coordinates, and per-source-x-plane exact signed/absolute density, axial-momentum and kinetic-energy retention plus center-weighted fields.
+
+The preflight now uses `_positive_face_overlap` for independent radial and axial face intervals. A face has positive overlap only when `intersection_right > intersection_left`. Touching boundaries produce no overlap. No separate disjoint-domain exception is retained; manually disjoint grids can proceed to the NUM-009 density guard, where positive target/zero current is reported by `DensityRescaleError`. If face overlap exists but no source particles occupy it, the raw projection is valid but retained density is zero; NUM-009 target handling decides whether that is feasible.
+
+The diagnostic is disabled unless `coverage=True`. It performs no additional overlap enumeration outside that option. Enabled cost is `O(Nvr*Nvx*Mbvr*Mbx)` for explicit face enumeration plus each spatial source plane's moment sums. The ordinary path retains the existing raw weight matrix and correction loop and has no added coverage loop.
+
+### N03 conclusion
+
+NUM-011 has no demonstrated universal need to change `interp_1d`, spatial zero/extrapolation/NaN policies or the 0.005 boundary warning. The justified corrections are:
+
+1. face-based replacement of the center preflight;
+2. face-integrated coverage diagnostics;
+3. field-specific documentation of interpolation policy.
+
+These are separate from NUM-009, NUM-014, NUM-020 and NUM-022.
+
+### Admissibility reassessment
+
+A 1,225-case sweep using `KineticMesh.create_vr_vx_mesh` found no radial or axial face-disjoint production-style pair. It found 40 pairs with face overlap but no destination center inside the source center range, concentrated in 1–100 eV-style extreme ratios. Reciprocal 1↔100 eV production-grid public remaps remained finite and density-conservative within `1e-10` relative tolerance. Thus the face preflight is a genuine generalized-grid correction, not a substitute for geometric disjointness tests.

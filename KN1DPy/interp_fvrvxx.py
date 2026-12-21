@@ -62,6 +62,51 @@ def _get_interpolation_bounds(a, b, a_name="a", b_name="b"):
     return Bound(ii[0], ii[-1])
 
 
+def _face_support_bounds(source_differentials, destination_differentials,
+                         v_scale, radial=True):
+    """Return destination-cell indices having positive face overlap.
+
+    Unlike center-range preflight, this is based on reconstructed physical
+    cell faces and does not reject an otherwise valid geometric intersection.
+    """
+    if radial:
+        source_left = source_differentials.vr_left_bound
+        source_right = source_differentials.vr_right_bound
+        destination_left = v_scale*destination_differentials.vr_left_bound
+        destination_right = v_scale*destination_differentials.vr_right_bound
+    else:
+        source_left = source_differentials.vx_left_bound
+        source_right = source_differentials.vx_right_bound
+        destination_left = v_scale*destination_differentials.vx_left_bound
+        destination_right = v_scale*destination_differentials.vx_right_bound
+
+    supported = np.where(
+        (np.minimum(destination_right[:, None], source_right[None, :])
+         > np.maximum(destination_left[:, None], source_left[None, :])).any(axis=1)
+    )[0]
+    if supported.size == 0:
+        return Bound(0, destination_left.size-1)
+    return Bound(supported[0], supported[-1])
+
+
+def _positive_face_overlap(source_differentials, destination_differentials,
+                           v_scale, radial=True):
+    """Return True only for a strictly positive reconstructed-face interval."""
+    if radial:
+        source_left = source_differentials.vr_left_bound
+        source_right = source_differentials.vr_right_bound
+        destination_left = v_scale*destination_differentials.vr_left_bound
+        destination_right = v_scale*destination_differentials.vr_right_bound
+    else:
+        source_left = source_differentials.vx_left_bound
+        source_right = source_differentials.vx_right_bound
+        destination_left = v_scale*destination_differentials.vx_left_bound
+        destination_right = v_scale*destination_differentials.vx_right_bound
+    overlap_left = np.maximum(destination_left[:,None], source_left[None,:])
+    overlap_right = np.minimum(destination_right[:,None], source_right[None,:])
+    return bool(np.any(overlap_right > overlap_left))
+
+
 def _test_bounds(fb, test_bound : Bound, var_len, test_axis, iter_bound1 : Bound, iter_bound2 : Bound, do_warn, var_name="a"):
     '''
     Internal method for usage in interp_fvrvxx
@@ -130,6 +175,134 @@ def _raw_velocity_projection(fa, mesh_a, mesh_b, *, overlap_factor=np.pi):
     weights = np.reshape(weights, (mesh_b.vr.size*mesh_b.vx.size, mesh_a.vr.size*mesh_a.vx.size), order="F")
     flat = np.reshape(fa, (mesh_a.vr.size*mesh_a.vx.size, mesh_a.x.size), order="F")
     return weights @ flat
+
+
+def _velocity_coverage(fa, mesh_a, mesh_b):
+    """Independent exact-face velocity coverage before compensation/rescaling."""
+    v_scale = np.sqrt(mesh_b.Tnorm/mesh_a.Tnorm)
+    va = VSpace_Differentials(mesh_a.vr, mesh_a.vx)
+    vb = VSpace_Differentials(mesh_b.vr, mesh_b.vx)
+    destination_volume = np.pi*(vb.vr_right_bound**2-vb.vr_left_bound**2)[:,None]*vb.dvx[None,:]
+    source_volume = np.pi*(va.vr_right_bound**2-va.vr_left_bound**2)[:,None]*va.dvx[None,:]
+
+    overlap_normalized_physical_source = 0.0
+    for i in range(mesh_a.vr.size):
+        r0, r1 = va.vr_left_bound[i], va.vr_right_bound[i]
+        for j in range(mesh_a.vx.size):
+            x0, x1 = va.vx_left_bound[j], va.vx_right_bound[j]
+            for a in range(mesh_b.vr.size):
+                dr0 = v_scale*vb.vr_left_bound[a]
+                dr1 = v_scale*vb.vr_right_bound[a]
+                rr0, rr1 = max(r0,dr0), min(r1,dr1)
+                if rr1 <= rr0:
+                    continue
+                for b in range(mesh_b.vx.size):
+                    dx0 = v_scale*vb.vx_left_bound[b]
+                    dx1 = v_scale*vb.vx_right_bound[b]
+                    xx0, xx1 = max(x0,dx0), min(x1,dx1)
+                    if xx1 <= xx0:
+                        continue
+                    overlap_normalized_physical_source += (
+                        np.pi*(rr1*rr1-rr0*rr0)*(xx1-xx0)
+                    )
+    overlap_normalized_destination = overlap_normalized_physical_source/(v_scale**3)
+
+    plane_rows = []
+    for k in range(mesh_a.x.size):
+        source_density = source_momentum = source_energy = 0.0
+        source_abs_density = source_abs_momentum = source_abs_energy = 0.0
+        retained_density = retained_momentum = retained_energy = 0.0
+        retained_abs_density = retained_abs_momentum = retained_abs_energy = 0.0
+        center_source_density = center_retained_density = 0.0
+        center_source_energy = center_retained_energy = 0.0
+
+        for i in range(mesh_a.vr.size):
+            r0, r1 = va.vr_left_bound[i], va.vr_right_bound[i]
+            for j in range(mesh_a.vx.size):
+                x0, x1 = va.vx_left_bound[j], va.vx_right_bound[j]
+                source_volume_ij = np.pi*(r1*r1-r0*r0)*(x1-x0)
+                value = float(fa[i,j,k])
+                mean_x = 0.5*(x0+x1)
+                mean_energy = 0.5*(r0*r0+r1*r1)+(x0*x0+x0*x1+x1*x1)/3.0
+                source_density += source_volume_ij*value
+                source_abs_density += source_volume_ij*abs(value)
+                source_momentum += source_volume_ij*value*mean_x
+                source_abs_momentum += source_volume_ij*abs(value*mean_x)
+                source_energy += source_volume_ij*value*mean_energy
+                source_abs_energy += source_volume_ij*abs(value*mean_energy)
+                vr_center = mesh_a.vr[i]
+                vx_center = mesh_a.vx[j]
+                center_source_density += source_volume_ij*value
+                center_source_energy += source_volume_ij*value*(vr_center*vr_center+vx_center*vx_center)
+
+                for a in range(mesh_b.vr.size):
+                    dr0 = v_scale*vb.vr_left_bound[a]
+                    dr1 = v_scale*vb.vr_right_bound[a]
+                    rr0, rr1 = max(r0,dr0), min(r1,dr1)
+                    if rr1 <= rr0:
+                        continue
+                    for b in range(mesh_b.vx.size):
+                        dx0 = v_scale*vb.vx_left_bound[b]
+                        dx1 = v_scale*vb.vx_right_bound[b]
+                        xx0, xx1 = max(x0,dx0), min(x1,dx1)
+                        if xx1 <= xx0:
+                            continue
+                        overlap = np.pi*(rr1*rr1-rr0*rr0)*(xx1-xx0)
+                        retained_density += overlap*value
+                        retained_abs_density += overlap*abs(value)
+                        retained_momentum += overlap*value*0.5*(xx0+xx1)
+                        retained_abs_momentum += overlap*abs(value*0.5*(xx0+xx1))
+                        retained_energy += overlap*value*(0.5*(rr0*rr0+rr1*rr1)+(xx0*xx0+xx0*xx1+xx1*xx1)/3.0)
+                        retained_abs_energy += overlap*abs(value*(0.5*(rr0*rr0+rr1*rr1)+(xx0*xx0+xx0*xx1+xx1*xx1)/3.0))
+                        center_retained_density += overlap*value
+                        center_retained_energy += overlap*value*(mesh_a.vr[i]*mesh_a.vr[i]+mesh_a.vx[j]*mesh_a.vx[j])
+
+        def fraction(retained, source):
+            return float(retained/source) if source != 0.0 else None
+
+        plane_rows.append({
+            "source_x_index": k,
+            "source_density_normalized": source_density,
+            "retained_density_normalized": retained_density,
+            "omitted_density_normalized": source_density-retained_density,
+            "signed_density_retention": fraction(retained_density,source_density),
+            "absolute_density_retention": fraction(retained_abs_density,source_abs_density),
+            "source_axial_momentum_normalized": source_momentum,
+            "retained_signed_axial_momentum_normalized": retained_momentum,
+            "retained_absolute_axial_momentum_normalized": retained_abs_momentum,
+            "signed_axial_momentum_retention": fraction(retained_momentum,source_momentum),
+            "absolute_axial_momentum_retention": fraction(retained_abs_momentum,source_abs_momentum),
+            "source_kinetic_energy_normalized": source_energy,
+            "retained_signed_kinetic_energy_normalized": retained_energy,
+            "retained_absolute_kinetic_energy_normalized": retained_abs_energy,
+            "signed_kinetic_energy_retention": fraction(retained_energy,source_energy),
+            "absolute_kinetic_energy_retention": fraction(retained_abs_energy,source_abs_energy),
+            "center_source_density_normalized": center_source_density,
+            "center_retained_density_normalized": center_retained_density,
+            "center_source_energy_normalized": center_source_energy,
+            "center_retained_energy_normalized": center_retained_energy,
+        })
+
+    return {
+        "thermal_speed_scale": v_scale,
+        "source_normalized_velocity_volume": float(np.sum(source_volume)),
+        "destination_normalized_velocity_volume": float(np.sum(destination_volume)),
+        "source_vth": float(np.sqrt(mesh_a.Tnorm)),
+        "destination_vth": float(np.sqrt(mesh_b.Tnorm)),
+        "source_physical_velocity_volume": float(np.sum(source_volume)*mesh_a.Tnorm**1.5),
+        "destination_physical_velocity_volume": float(np.sum(destination_volume)*mesh_b.Tnorm**1.5),
+        "overlap_normalized_volume_source": float(overlap_normalized_physical_source),
+        "overlap_normalized_volume_destination": float(overlap_normalized_destination),
+        "overlap_physical_volume_source": float(overlap_normalized_physical_source*mesh_a.Tnorm**1.5),
+        "overlap_physical_volume_destination": float(overlap_normalized_destination*mesh_b.Tnorm**1.5),
+        "geometric_overlap_fraction_source": (
+            overlap_normalized_physical_source/np.sum(source_volume)
+            if np.sum(source_volume) != 0.0 else None),
+        "geometric_overlap_fraction_destination": (
+            overlap_normalized_destination/np.sum(destination_volume)
+            if np.sum(destination_volume) != 0.0 else None),
+        "planes": plane_rows,
+    }
 
 
 def _density_rescale_decision(f_slice, vdiff, target_density):
@@ -212,7 +385,8 @@ def _density_relative_error_bound(f_slice, vdiff):
     return gamma * absolute_sum / abs(current)
 
 
-def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh, do_warn=None, debug=False, correct=1):
+def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh,
+                  do_warn=None, debug=False, correct=1, coverage=False):
     '''
     Interpolates distribution functions used by kinetic neutral procedures
 
@@ -234,6 +408,9 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh, do
                 a warning message is generated.
         debug : bool
             If True, generate debug statements
+        coverage : bool
+            If True, return (fb, coverage), preserving the public ndarray return
+            for ordinary calls. Coverage is exact-face, pre-compensation data.
 
     Returns
     -------
@@ -254,17 +431,19 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh, do
 
     # --- Get interpolation Bounds ---
 
-    vr_bound = _get_interpolation_bounds(mesh_a.vr, v_scale*mesh_b.vr, "Vra", "Vrb")
-    vx_bound = _get_interpolation_bounds(mesh_a.vx, v_scale*mesh_b.vx, "Vxa", "Vxb")
+    vdiff_a = VSpace_Differentials(mesh_a.vr, mesh_a.vx)
+    vdiff_b = VSpace_Differentials(mesh_b.vr, mesh_b.vx)
+    try:
+        vr_bound = _get_interpolation_bounds(mesh_a.vr, v_scale*mesh_b.vr, "Vra", "Vrb")
+    except Exception:
+        vr_bound = _face_support_bounds(vdiff_a, vdiff_b, v_scale, radial=True)
+    try:
+        vx_bound = _get_interpolation_bounds(mesh_a.vx, v_scale*mesh_b.vx, "Vxa", "Vxb")
+    except Exception:
+        vx_bound = _face_support_bounds(vdiff_a, vdiff_b, v_scale, radial=False)
     x_bound = _get_interpolation_bounds(mesh_a.x, mesh_b.x, "Xa", "Xb")
 
     fb = np.zeros((mesh_b.vr.size, mesh_b.vx.size, mesh_b.x.size))
-
-
-    # --- Generate differentials ---
-
-    vdiff_a = VSpace_Differentials(mesh_a.vr, mesh_a.vx)
-    vdiff_b = VSpace_Differentials(mesh_b.vr, mesh_b.vx)
 
 
     # --- Compute raw projection ---
@@ -273,6 +452,7 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh, do
         print(prompt+'computing new weight')
 
     fb_on_xa = _raw_velocity_projection(fa, mesh_a, mesh_b)
+    coverage_report = _velocity_coverage(fa, mesh_a, mesh_b) if coverage else None
 
 
     # --- Correct fb so that it has the same Wx and E moments as fa ---
@@ -373,4 +553,4 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh, do
     # NOTE Plotting/Debugging was here in the original code
     # May be added later, but has been left out for now
 
-    return fb
+    return (fb, coverage_report) if coverage else fb

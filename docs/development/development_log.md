@@ -522,3 +522,16 @@ This log records significant development decisions and checkpoints. New entries 
 - Confirmed NUM-005 density-only convergence can be misleading after an unmet density target or unresolved signed state.
 - Retained NUM-020 evidence does not establish density-rescale guard causality for negative distributions. Positive rescaling can amplify existing signed contributions but does not create negative signs.
 - Updated historical NUM-008 compensation instrumentation for the new rescale anchor and smoke-tested the 10-case pi/legacy geometry script successfully.
+
+## 2026-12-21: N03 - NUM-011 interpolation boundaries and coverage
+
+- Verified `interp_1d` defaults and explicit policies: default raises outside domain, explicit NaN uses bounds/NaN options, linear extrapolation and endpoint zero fill are distinct field behaviors.
+- Verified exact boundaries and in-domain linear interpolation. Linearly extrapolating `(1-x)` creates negative values beyond x=1.
+- Demonstrated false-negative and false-positive boundary warnings using independent face moments. The 0.005 global-peak warning is not an omitted-density/momentum/energy metric.
+- Reused retained C-Mod/MAST-U fHM support fractions; no targeted simulation rerun was needed.
+- Added 5 focused NUM-011 tests and `scripts/num011_interpolation_boundary_audit.py`. No production interpolation policy or target changed.
+- Final implementation follow-up: face preflight and `coverage=True` diagnostics were implemented. A 1,225-production-style-grid sweep found no face-disjoint radial/axial pair and 40 face-overlap/center-gap pairs concentrated in extreme 1–100 eV ratios. Reciprocal public remaps preserved density within `1e-10`.
+- Added production face support and optional `coverage=True` result. `_face_support_bounds` supplies face-based warning support; `_positive_face_overlap` is diagnostic only, and no redundant `VelocityDomainOverlapError` is used. Coverage reports exact face source/retained density, axial momentum and energy, absolute counterparts and center-weighted fields before compensation/rescaling.
+- Final focused NUM-011 suite: 10 passed. Complete suite after restoration of historical center-range warning support: 447 passed, 13 known NUM-001/NUM-015 failures, 17 warnings, 1 optional skip, all 48 snapshots passing. The face preflight is implementation-complete, while the historical boundary warnings remain unchanged.
+- Admissibility sweep: 1,225 production-style grid pairs found no face-disjoint radial or axial pair and 40 face-overlap/center-gap pairs, concentrated in extreme 1–100 eV-style ratios. Reciprocal 1↔100 eV public remaps were finite and density-conservative within `1e-10`.
+- Follow-up: the public velocity-center preflight is a genuine generalized-grid defect: face overlap existed with zero destination-center overlap in the synthetic radial/axial cases. Retained C-Mod/MAST-U completed remaps had center overlap for every checked fHM/fH2A/fSHA stage, so production relevance remains case-dependent. The face preflight and optional coverage implementation are retained for this checkpoint; no field-specific interpolation policy or target was changed.
