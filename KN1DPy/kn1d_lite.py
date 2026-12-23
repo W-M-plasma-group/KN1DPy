@@ -5,6 +5,12 @@ from numpy.typing import NDArray
 from scipy import interpolate
 
 from .common import constants as CONST
+from .distribution_integration import (
+    integrate_center_distribution,
+    integrate_distribution_moments,
+    validate_distribution_integration_method,
+    total_kinetic_energy_flux,
+)
 from .kinetic_h import KineticH
 from .kinetic_mesh import KineticMesh
 from .make_dvr_dvx import VSpace_Differentials
@@ -34,6 +40,12 @@ class KN1DLiteResults:
     Sion: NDArray
     fHBC: NDArray
     GammaxHBC: float
+    distribution_integration: str = 'center'
+    nH_pchip: NDArray | None = None
+    GammaxH_pchip: NDArray | None = None
+    VxH_pchip: NDArray | None = None
+    TH_pchip: NDArray | None = None
+    qxH_total_pchip: NDArray | None = None
     nH_gen0: NDArray | None = None
     nH_generations: NDArray | None = None
 
@@ -62,6 +74,7 @@ def kn1d_lite(
     config_path=None,
     return_gen0=False,
     return_all_generations=False,
+    distribution_integration=None,
 ) -> KN1DLiteResults:
     '''
     Run KN1D atomic neutral transport with a user-specified incident neutral
@@ -129,6 +142,9 @@ def kn1d_lite(
     debrief : bool
     debug : bool
     config_path : str
+    distribution_integration : {"center", "pchip"}, optional
+        Final-only distribution moment integration. Default is "center".
+        PCHIP adds separate PCHIP result fields and leaves kinetic calculations center-based.
 
     Returns
     -------
@@ -191,6 +207,12 @@ def kn1d_lite(
     jh = Johnson_Hinnov()
 
     cfg_h, coll_h, _, _ = convert_config_dict_to_dataclasses(config) if isinstance(config, dict) else convert_config_file_to_dataclasses(config_path)
+    selected_integration = (
+        distribution_integration
+        if distribution_integration is not None
+        else cfg_h.distribution_integration
+    )
+    selected_integration = validate_distribution_integration_method(selected_integration)
 
     # Merge E0 with extra_energy_bins_eV from config
     if len(cfg_h.extra_energy_bins_eV) > 0:
@@ -253,7 +275,10 @@ def kn1d_lite(
         fH_BC[:, neg_vx] = 0.0
 
         # Scale so density integral equals incident_n0
-        current_n = np.sum(kh_differentials.dvr_vol * (fH_BC @ kh_differentials.dvx))
+        current_n = integrate_distribution_moments(
+            fH_BC, kh_mesh.vr, kh_mesh.vx, ("density",),
+            vdiff=kh_differentials,
+        )["density"]
         if current_n <= 0:
             raise ValueError(prompt + 'fH_BC integrates to zero or negative density after zeroing negative vx.')
         scale = incident_n0 / current_n
@@ -261,7 +286,11 @@ def kn1d_lite(
 
         # GammaxHBC from the scaled distribution (positive-vx flux)
         pos_vx_flux = np.maximum(kh_mesh.vx, 0.0) * kh_differentials.dvx
-        GammaxHBC = vth * np.sum(kh_differentials.dvr_vol * (fHBC @ pos_vx_flux))
+        GammaxHBC = vth * integrate_distribution_moments(
+            fHBC, kh_mesh.vr, kh_mesh.vx, ("axial_flux",),
+            vdiff=kh_differentials,
+            axial_indices=kh_mesh.vx > 0,
+        )["axial_flux"]
 
     # ------------------------------------------------------------------
     # Interpolate vxi onto atomic mesh
@@ -287,9 +316,47 @@ def kn1d_lite(
                          ni_correct=True, truncate=truncate, max_gen=max_gen,
                          compute_errors=compute_errors, debrief=debrief, debug=debug,
                          config=cfg_h, coll_config=coll_h,
-                         return_gen0=return_gen0, return_all_generations=return_all_generations)
+                         return_gen0=return_gen0, return_all_generations=return_all_generations,
+                         distribution_integration=selected_integration)
 
     kh_results = kinetic_h.run_procedure(fH2A, fSHA, fH_init, nHPA, THPA)
+
+    pchip_h = None
+    if selected_integration == "pchip":
+        n = np.zeros(kh_mesh.x.size)
+        gammax = np.zeros(kh_mesh.x.size)
+        vx_h = np.zeros(kh_mesh.x.size)
+        th = np.zeros(kh_mesh.x.size)
+        qx_total = np.zeros(kh_mesh.x.size)
+        for k in range(kh_mesh.x.size):
+            group = integrate_distribution_moments(
+                kh_results.fH[:, :, k],
+                kh_mesh.vr,
+                kh_mesh.vx,
+                (
+                    "density",
+                    "axial_flux",
+                    "radial_second",
+                    "axial_second_centered",
+                    "total_random_energy",
+                    "axial_energy_flux",
+                ),
+                vdiff=kh_differentials,
+                method="pchip",
+                reference_velocity=None,
+            )
+            n[k] = group["density"]
+            gammax[k] = vth*group["axial_flux"]
+            vx_h[k] = gammax[k]/n[k] if n[k] != 0.0 else 0.0
+            p = (mu*CONST.H_MASS*vth**2/(3*CONST.Q))*group["total_random_energy"]
+            th[k] = p/n[k] if n[k] != 0.0 else 0.0
+            pi_xx = (mu*CONST.H_MASS*vth**2/CONST.Q)*group["axial_second_centered"]-p
+            qx = 0.5*mu*CONST.H_MASS*vth**3*group["axial_energy_flux"]
+            qx_total[k] = total_kinetic_energy_flux(
+                n[k], mu*CONST.H_MASS, vx_h[k], p,
+                pi_xx, qx, q=CONST.Q,
+            )
+        pchip_h = dict(n=n, Gammax=gammax, Vx=vx_h, TH=th, qx_total=qx_total)
 
     # ------------------------------------------------------------------
     # Pack results
@@ -309,6 +376,12 @@ def kn1d_lite(
         Sion=kh_results.Sion,
         fHBC=fHBC,
         GammaxHBC=GammaxHBC,
+        distribution_integration=selected_integration,
+        nH_pchip=(pchip_h['n'] if pchip_h is not None else None),
+        GammaxH_pchip=(pchip_h['Gammax'] if pchip_h is not None else None),
+        VxH_pchip=(pchip_h['Vx'] if pchip_h is not None else None),
+        TH_pchip=(pchip_h['TH'] if pchip_h is not None else None),
+        qxH_total_pchip=(pchip_h['qx_total'] if pchip_h is not None else None),
         nH_gen0=kh_results.nH_gen0,
         nH_generations=kh_results.nH_generations,
     )

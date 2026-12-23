@@ -1,6 +1,9 @@
 import numpy as np
 
 from .common import constants as CONST
+from .distribution_integration import (
+    integrate_distribution_moments,
+)
 from .make_dvr_dvx import VSpace_Differentials
 
 
@@ -67,8 +70,16 @@ def compensate_distribution(f_slice, vdiff, vr, vx, vth, target_vx, target_energ
     sign = [1,-1]
 
     # Compute present moments of Maxwell, WxMax, and EMax (x_moment, energy_moment)
-    vx_moment = vth*np.sum(vdiff.dvr_vol*np.matmul(f_slice, (vx*vdiff.dvx))) / nb
-    energy_moment = (vth**2)*np.sum(vdiff.dvr_vol*np.matmul((vdiff.vmag_squared*f_slice), vdiff.dvx)) / nb
+    compensation_moments = integrate_distribution_moments(
+        f_slice,
+        vr,
+        vx,
+        ("axial_flux", "total_random_energy"),
+        vdiff=vdiff,
+        reference_velocity=0.0,
+    )
+    vx_moment = vth*compensation_moments["axial_flux"] / nb
+    energy_moment = (vth**2)*compensation_moments["total_random_energy"] / nb
 
     eps = np.finfo(float).eps
     operation_count = f_slice.size + 4
@@ -280,6 +291,8 @@ def create_shifted_maxwellian(vr,vx,Tmaxwell,vx_shift,mu,mol,Tnorm):
         target_energy = (vx_shift[k]**2) + (3*CONST.Q*Tmaxwell[k] / (mol*mu*CONST.H_MASS))
 
         maxwell[:,:,k], _ = compensate_distribution(maxwell[:,:,k], vdiff, vr, vx, vth, vx_shift[k], target_energy)
-        maxwell[:,:,k] /= np.sum(vdiff.dvr_vol*(np.matmul(maxwell[:,:,k], vdiff.dvx)))
+        maxwell[:,:,k] /= integrate_distribution_moments(
+            maxwell[:,:,k], vr, vx, ("density",), vdiff=vdiff,
+        )["density"]
 
     return maxwell

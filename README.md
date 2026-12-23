@@ -152,6 +152,30 @@ When `File` is specified, `kn1d()` writes four `.npz` files and a copy of the ac
 
 As well as the inputs, the settings for each run (e.g choice of atomic rate coefficients and mesh sizes) can be controlled via `config.toml` in the root directory (or a custom path passed via `config_path`). The settings that can be changed in the `config.toml` file are as follows...
 
+### Final-output distribution integration
+
+Both `kn1d()` and `kn1d_lite()` accept `distribution_integration="center"` or
+`distribution_integration="pchip"`. The default is `"center"`. The TOML
+equivalent is:
+
+```toml
+[numerical]
+distribution_integration = "center"
+```
+
+PCHIP provides separate final H/H2 physical moments: density, particle flux
+and mean velocity, pressure and temperature, stress, and heat flux. In the
+full molecular solver, it also normalizes the H2 incoming boundary when an
+explicit compatible smooth parent is available; otherwise that boundary uses
+the center fallback. This boundary mode can change the coupled kinetic
+solution, while the selected final PCHIP moment fields remain separate from
+the center fields.
+
+Discrete transport and coupled wall particle accounting, convergence,
+collision calculations, compensation, remapping, and internal kinetic
+moments remain center-based. PCHIP fields are appended to the result/dataclass
+and output `.npz` files with `_pchip` suffixes.
+
 ### `kinetic_h` and `kinetic_h2`
 
 | Key              | Description |

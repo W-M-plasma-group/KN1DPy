@@ -31,6 +31,7 @@ class KHConfig:
     cx_rate: str = 'janev'
     h2_rate: str = 'janev'
     elastic_rate: str = 'janev'
+    distribution_integration: str = 'center'
 
 @dataclass
 class KHCollisions:
@@ -138,6 +139,8 @@ def convert_config_dict_to_dataclasses(config: dict[str, Any] | None = None) -> 
     kh_cfg_dict = config.get('kinetic_h', {})
     kh2_cfg_dict = config.get('kinetic_h2', {})
     coll_dict = config.get('collisions', {})
+    numerical_dict = config.get('numerical', {})
+    distribution_integration = numerical_dict.get('distribution_integration', 'center')
     kh_cfg = KHConfig(
         mesh_size=kh_cfg_dict.get('mesh_size', 10),
         grid_fctr=kh_cfg_dict.get('grid_fctr', 0.3),
@@ -151,6 +154,7 @@ def convert_config_dict_to_dataclasses(config: dict[str, Any] | None = None) -> 
         cx_rate=kh_cfg_dict.get('cx_rate', 'janev'),
         h2_rate=kh_cfg_dict.get('h2_rate', 'janev'),
         elastic_rate=kh_cfg_dict.get('elastic_rate', 'janev'),
+        distribution_integration=distribution_integration,
     )
     kh_coll = KHCollisions(
         coll_dict.get('H2_H_EL', False),
@@ -171,6 +175,7 @@ def convert_config_dict_to_dataclasses(config: dict[str, Any] | None = None) -> 
         cx_rate=kh2_cfg_dict.get('cx_rate', 'janev'),
         h2_rate=kh2_cfg_dict.get('h2_rate', 'janev'),
         elastic_rate=kh2_cfg_dict.get('elastic_rate', 'janev'),
+        distribution_integration=distribution_integration,
     )
     kh2_coll = KH2Collisions(
         coll_dict.get('H2_H_EL', False),

@@ -1,3 +1,6 @@
+[numerical]
+distribution_integration = "center"
+
 [kinetic_h]
 mesh_size = 10
 ion_rate = "adas"

@@ -66,6 +66,12 @@ def run_lite():
     parser.add_argument("--input", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--config", required=True)
+    parser.add_argument(
+        "--distribution-integration",
+        choices=("center", "pchip"),
+        default=None,
+        help="Final-output moment integration; default is center",
+    )
     args = parser.parse_args()
 
     # Load inputs
@@ -93,6 +99,7 @@ def run_lite():
         velocities_ms=velocities_ms,
         fractions=fractions,
         config_path=args.config,
+        distribution_integration=args.distribution_integration,
     )
 
     # Save outputs

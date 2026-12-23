@@ -3,6 +3,10 @@ from warnings import warn
 import numpy as np
 
 from .create_shifted_maxwellian import compensate_distribution
+from .distribution_integration import (
+    integrate_center_distribution,
+    integrate_distribution_moments,
+)
 from .kinetic_mesh import KineticMesh
 from .make_dvr_dvx import VSpace_Differentials
 from .utils import Bound, interp_1d, locate, sval
@@ -465,12 +469,19 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh,
         #   Compute desired vx_moment and energy_moments of fb, but on the xa grid
         vx_moment_on_xa = np.zeros(mesh_a.x.size)
         energy_moment_on_xa = np.zeros(mesh_a.x.size)
+        density_a = np.zeros(mesh_a.x.size)
 
         for k in range(mesh_a.x.size):
-            density_a = np.sum(vdiff_a.dvr_vol*(np.matmul(fa[:,:,k], vdiff_a.dvx)))
-            if density_a > 0:
-                vx_moment_on_xa[k] = np.sqrt(mesh_a.Tnorm)*np.sum(vdiff_a.dvr_vol*(np.matmul(fa[:,:,k], (mesh_a.vx*vdiff_a.dvx)))) / density_a
-                energy_moment_on_xa[k] = mesh_a.Tnorm*np.sum(vdiff_a.dvr_vol*(np.matmul((vdiff_a.vmag_squared*fa[:,:,k]), vdiff_a.dvx))) / density_a
+            source_moments = integrate_distribution_moments(
+                fa[:,:,k], mesh_a.vr, mesh_a.vx,
+                ("density", "axial_flux", "total_random_energy"),
+                vdiff=vdiff_a,
+                reference_velocity=0.0,
+            )
+            density_a[k] = source_moments["density"]
+            if density_a[k] > 0:
+                vx_moment_on_xa[k] = np.sqrt(mesh_a.Tnorm)*source_moments["axial_flux"] / density_a[k]
+                energy_moment_on_xa[k] = mesh_a.Tnorm*source_moments["total_random_energy"] / density_a[k]
 
         # Compute desired moments on xb grid
         target_vx = np.zeros(mesh_b.x.size)
@@ -493,7 +504,10 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh,
 
             #   Compute nb, Wxb, and Eb - these are the current moments of fb
 
-            nb = np.sum(vdiff_b.dvr_vol*(np.matmul(fb[:,:,k], vdiff_b.dvx)))
+            nb = integrate_distribution_moments(
+                fb[:,:,k], mesh_b.vr, mesh_b.vx, ("density",),
+                vdiff=vdiff_b,
+            )["density"]
             if nb <= 0:
                 continue
 
@@ -504,6 +518,13 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh,
                 fb[:,:,k], s = compensate_distribution(fb[:,:,k], vdiff_b, mesh_b.vr, mesh_b.vx, np.sqrt(mesh_b.Tnorm), target_vx[k], target_energy[k], nb=nb, assume_pos=False)
                 if s >= 1:
                     break
+    else:
+        density_a = np.zeros(mesh_a.x.size)
+        for k in range(mesh_a.x.size):
+            density_a[k] = integrate_distribution_moments(
+                fa[:,:,k], mesh_a.vr, mesh_a.vx, ("density",),
+                vdiff=vdiff_a,
+            )["density"]
 
 
     # --- Test Boundaries ---
@@ -519,9 +540,7 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh,
 
     # --- Rescale ---
 
-    tot_a = np.zeros(mesh_a.x.size)
-    for k in range(mesh_a.x.size):
-        tot_a[k] = np.sum(vdiff_a.dvr_vol*(np.matmul(fa[:,:,k], vdiff_a.dvx)))
+    tot_a = density_a
 
     tot_b = np.zeros(mesh_b.x.size)
     tot_b[x_bound.slice(0,1)] = interp_1d(mesh_a.x, tot_a, mesh_b.x[x_bound.slice(0,1)], fill_value="extrapolate")

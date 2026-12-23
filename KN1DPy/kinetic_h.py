@@ -4,6 +4,12 @@ import numpy as np
 from numpy.typing import NDArray
 
 from .common import constants as CONST
+from .distribution_integration import (
+    integrate_center_distribution,
+    integrate_distribution_moments,
+    total_kinetic_energy_flux,
+    validate_distribution_integration_method,
+)
 from .common.Kinetic_H import (
     Kinetic_H_Errors,
     Kinetic_H_H2_Moments,
@@ -144,7 +150,8 @@ class KineticH:
                  recomb: bool = True, ni_correct: bool = False, truncate: float = 1e-4, max_gen: int = 100,
                  compute_errors: bool = False, debrief: int = 0, debug: int = 0, config: KHConfig = None, coll_config: KHCollisions = None,
                  return_gen0: bool = False, return_all_generations: bool = False,
-                 return_fH_gen0: bool = False):
+                 return_fH_gen0: bool = False,
+                 distribution_integration: str = "center"):
         '''
         Parameters
         ----------
@@ -247,6 +254,14 @@ class KineticH:
         self.vxi = vxi
         self.fHBC = fHBC
         self.GammaxHBC = GammaxHBC
+        self.distribution_integration = (
+            distribution_integration
+            if distribution_integration is not None
+            else "center"
+        )
+        self.distribution_integration = validate_distribution_integration_method(
+            self.distribution_integration
+        )
 
         # Shorthand sizes for main mesh variables
         self.nvr = mesh.vr.size
@@ -387,7 +402,10 @@ class KineticH:
         # Compute nH
         nH = np.zeros(nx)
         for k in range(nx):
-            nH[k] = np.sum(self.dvr_vol*(np.matmul(fH[:,:,k], self.dvx)))
+            nH[k] = integrate_distribution_moments(
+                fH[:,:,k], self.mesh.vr, self.mesh.vx, ("density",),
+                dvr_vol=self.dvr_vol, dvx=self.dvx,
+            )["density"]
 
         # Compute Side-Wall collision rate
         gamma_wall = np.zeros((nvr,nvx,nx))
@@ -481,7 +499,10 @@ class KineticH:
 
             # Compute first-flight neutral density profile
             for k in range(nx):
-                NHG[k,0] = np.sum(self.dvr_vol*(fHG[:,:,k] @ self.dvx))
+                NHG[k,0] = integrate_distribution_moments(
+                    fHG[:,:,k], self.mesh.vr, self.mesh.vx, ("density",),
+                    dvr_vol=self.dvr_vol, dvx=self.dvx,
+                )["density"]
 
             # Set total atomic neutral distribution function to first flight generation
             fH = fHG.copy()
@@ -497,7 +518,10 @@ class KineticH:
 
             # Compute H density profile
             for k in range(nx):
-                nH[k] = np.sum(self.dvr_vol*(fH[:,:,k] @ self.dvx))
+                nH[k] = integrate_distribution_moments(
+                    fH[:,:,k], self.mesh.vr, self.mesh.vx, ("density",),
+                    dvr_vol=self.dvr_vol, dvx=self.dvx,
+                )["density"]
 
 
             # --- End Iteration ---
@@ -579,7 +603,10 @@ class KineticH:
             for k in range(nx-1, 0, -1):
                 fHG[:,vxn,k-1] = meq_coeffs.C[:,vxn,k]*fHG[:,vxn,k] + meq_coeffs.D[:,vxn,k]*(Beta_CX[:,vxn,k-1] + OmegaM[:,vxn,k-1] + Beta_CX[:,vxn,k] + OmegaM[:,vxn,k])
             for k in range(nx):
-                NHG[k,igen] = np.sum(self.dvr_vol*(fHG[:,:,k] @ self.dvx))
+                NHG[k,igen] = integrate_distribution_moments(
+                    fHG[:,:,k], self.mesh.vr, self.mesh.vx, ("density",),
+                    dvr_vol=self.dvr_vol, dvx=self.dvx,
+                )["density"]
 
             # Add result to total neutral distribution function
             fH += fHG
@@ -608,7 +635,10 @@ class KineticH:
         # GammaxH - particle flux in x direction
         GammaxH = np.zeros(self.nx)
         for k in range(self.nx):
-            GammaxH[k] = self.vth*np.sum(dvr_vol*(fH[:,:,k] @ (vx*dvx)))
+            GammaxH[k] = self.vth*integrate_distribution_moments(
+                fH[:,:,k], vr, vx, ("axial_flux",),
+                dvr_vol=dvr_vol, dvx=dvx,
+            )["axial_flux"]
 
         # VxH - x velocity
         VxH = GammaxH / nH
@@ -623,7 +653,10 @@ class KineticH:
         pH = np.zeros(self.nx)
         pH_coef = (self.mu*CONST.H_MASS)*(self.vth**2) / (3*CONST.Q)
         for k in range(self.nx):
-            pH[k] = np.sum(dvr_vol*((vr2vx2_ran[:,:,k]*fH[:,:,k]) @ dvx))
+            pH[k] = integrate_distribution_moments(
+                fH[:,:,k], vr, vx, ("total_random_energy",),
+                dvr_vol=dvr_vol, dvx=dvx, reference_velocity=VxH_vth[k],
+            )["total_random_energy"]
         pH *= pH_coef
 
         # TH - temperature
@@ -632,8 +665,12 @@ class KineticH:
         # piH_xx, piH_yy, piH_zz
         piH_coef = (self.mu*CONST.H_MASS)*(self.vth**2) / CONST.Q
         for k in range(self.nx):
-            self.Output.piH_xx[k] = np.sum(dvr_vol*(fH[:,:,k] @ (dvx*(vx - VxH_vth[k])**2)))
-            self.Output.piH_yy[k] = np.sum((dvr_vol*(vr**2))*(fH[:,:,k] @ dvx))
+            stress_moments = integrate_distribution_moments(
+                fH[:,:,k], vr, vx, ("axial_second_centered", "radial_second"),
+                dvr_vol=dvr_vol, dvx=dvx, reference_velocity=VxH_vth[k],
+            )
+            self.Output.piH_xx[k] = stress_moments["axial_second_centered"]
+            self.Output.piH_yy[k] = stress_moments["radial_second"]
         self.Output.piH_xx = piH_coef*self.Output.piH_xx - pH
         self.Output.piH_yy = 0.5*piH_coef*self.Output.piH_yy - pH
         self.Output.piH_zz = np.copy(self.Output.piH_yy)
@@ -642,7 +679,10 @@ class KineticH:
         qxH = np.zeros(self.nx)
         qxH_coef = 0.5*(self.mu*CONST.H_MASS)*(self.vth**3)
         for k in range(self.nx):
-            qxH[k] = np.sum(dvr_vol*((vr2vx2_ran[:,:,k]*fH[:,:,k]) @ (dvx*(vx - VxH_vth[k]))))
+            qxH[k] = integrate_distribution_moments(
+                fH[:,:,k], vr, vx, ("axial_energy_flux",),
+                dvr_vol=dvr_vol, dvx=dvx, reference_velocity=VxH_vth[k],
+            )["axial_energy_flux"]
         qxH *= qxH_coef
 
         if self.recomb:
@@ -663,47 +703,61 @@ class KineticH:
             C = self.vth*(self.Internal.Sn[:,:,k] + Beta_CX_sum[:,:,k] - alpha_c[:,:,k]*fH[:,:,k]
                             + collision_freqs.H_P[k]*m_sums.H_P[:,:,k] + collision_freqs.H_H2[k]*m_sums.H_H2[:,:,k] + collision_freqs.H_H[k]*m_sums.H_H[:,:,k])
 
-            QH[k] = E_coef*np.sum(dvr_vol*((vr2vx2_ran[:,:,k]*C) @ dvx))
-            RxH[k] = Rx_coef*np.sum(dvr_vol*(C @ (dvx*(vx - VxH_vth[k]))))
-            NetHSource[k] = np.sum(dvr_vol*(C @ dvx))
+            QH[k] = E_coef*integrate_center_distribution(vr2vx2_ran[:,:,k]*C, dvr_vol, dvx)
+            RxH[k] = Rx_coef*integrate_center_distribution(C, dvr_vol, dvx*(vx - VxH_vth[k]))
+            NetHSource[k] = integrate_center_distribution(C, dvr_vol, dvx)
             Sion[k] = self.vth*nH[k]*self.Internal.alpha_ion[k]
-            self.Output.SourceH[k] = np.sum(dvr_vol*(fSH[:,:,k] @ dvx))
-            SideWallH[k] = np.sum(dvr_vol*((gamma_wall[:,:,k]*fH[:,:,k]) @ dvx))
+            self.Output.SourceH[k] = integrate_distribution_moments(
+                fSH[:,:,k], vr, vx, ("density",),
+                dvr_vol=dvr_vol, dvx=dvx,
+            )["density"]
+            SideWallH[k] = integrate_center_distribution(gamma_wall[:,:,k]*fH[:,:,k], dvr_vol, dvx)
 
             if self.COLLISIONS.H_P_CX:
                 CCX = self.vth*(Beta_CX_sum[:,:,k] - self.Internal.Alpha_CX[:,:,k]*fH[:,:,k])
-                self.Output.RxHCX[k] = Rx_coef*np.sum(dvr_vol*(CCX @ (dvx*(vx - VxH_vth[k]))))
-                self.Output.EHCX[k] = E_coef*np.sum(dvr_vol*((self.Internal.vr2vx2[:,:,k]*CCX) @ dvx))
+                self.Output.RxHCX[k] = Rx_coef*integrate_center_distribution(CCX, dvr_vol, dvx*(vx - VxH_vth[k]))
+                self.Output.EHCX[k] = E_coef*integrate_center_distribution(self.Internal.vr2vx2[:,:,k]*CCX, dvr_vol, dvx)
 
             if self.COLLISIONS.H2_H_EL:
                 CH_H2 = self.vth*collision_freqs.H_H2[k]*(m_sums.H_H2[:,:,k] - fH[:,:,k])
-                self.Output.RxH2_H[k] = Rx_coef*np.sum(dvr_vol*(CH_H2 @ (dvx*(vx - VxH_vth[k]))))
-                self.Output.EH2_H[k] = E_coef*np.sum(dvr_vol*((self.Internal.vr2vx2[:,:,k]*CH_H2) @ dvx))
+                self.Output.RxH2_H[k] = Rx_coef*integrate_center_distribution(CH_H2, dvr_vol, dvx*(vx - VxH_vth[k]))
+                self.Output.EH2_H[k] = E_coef*integrate_center_distribution(self.Internal.vr2vx2[:,:,k]*CH_H2, dvr_vol, dvx)
 
             if self.COLLISIONS.H_P_EL:
                 CH_P = self.vth*collision_freqs.H_P[k]*(m_sums.H_P[:,:,k] - fH[:,:,k])
-                self.Output.RxP_H[k] = Rx_coef*np.sum(dvr_vol*(CH_P @ (dvx*(vx - VxH_vth[k]))))
-                self.Output.EP_H[k] = E_coef*np.sum(dvr_vol*((self.Internal.vr2vx2[:,:,k]*CH_P) @ dvx))
+                self.Output.RxP_H[k] = Rx_coef*integrate_center_distribution(CH_P, dvr_vol, dvx*(vx - VxH_vth[k]))
+                self.Output.EP_H[k] = E_coef*integrate_center_distribution(self.Internal.vr2vx2[:,:,k]*CH_P, dvr_vol, dvx)
 
             CW_H = -self.vth*(gamma_wall[:,:,k]*fH[:,:,k])
-            self.Output.RxW_H[k] = Rx_coef*np.sum(dvr_vol*(CW_H @ (dvx*(vx - VxH_vth[k]))))
-            self.Output.EW_H[k] = E_coef*np.sum(dvr_vol*((self.Internal.vr2vx2[:,:,k]*CW_H) @ dvx))
+            self.Output.RxW_H[k] = Rx_coef*integrate_center_distribution(CW_H, dvr_vol, dvx*(vx - VxH_vth[k]))
+            self.Output.EW_H[k] = E_coef*integrate_center_distribution(self.Internal.vr2vx2[:,:,k]*CW_H, dvr_vol, dvx)
 
             if self.COLLISIONS.H_H_EL:
                 CH_H = self.vth*collision_freqs.H_H[k]*(m_sums.H_H[:,:,k] - fH[:,:,k])
                 # vr2vx2_ran2[i,j] = vr[i]**2 + 2*(vx[j] - VxH2_vth[k])**2
                 vr2_2vx_ran2 = vr[:,None]**2 - 2*(vx[None,:] - VxH_vth[k])**2
-                self.Output.Epara_PerpH_H[k] = -E_coef*np.sum(dvr_vol*((vr2_2vx_ran2*CH_H) @ dvx))
+                self.Output.Epara_PerpH_H[k] = -E_coef*integrate_center_distribution(vr2_2vx_ran2*CH_H, dvr_vol, dvx)
 
         #	qxH_total
-        qxH_total = (0.5*nH*(self.mu*CONST.H_MASS)*VxH*VxH + 2.5*pH*CONST.Q)*VxH + CONST.Q*self.Output.piH_xx*VxH + qxH
+        qxH_total = total_kinetic_energy_flux(
+            nH, self.mu*CONST.H_MASS, VxH, pH,
+            self.Output.piH_xx, qxH, q=CONST.Q,
+        )
 
         #	QH_total
         QH_total = QH + RxH*VxH + 0.5*(self.mu*CONST.H_MASS)*NetHSource*VxH*VxH
 
         #	Albedo
-        gammax_plus = self.vth*np.sum(dvr_vol*(fH[:,self.vx_pos,0] @ (vx[self.vx_pos]*dvx[self.vx_pos])))
-        gammax_minus = self.vth*np.sum(dvr_vol*(fH[:,self.vx_neg,0] @ (vx[self.vx_neg]*dvx[self.vx_neg])))
+        gammax_plus = self.vth*integrate_distribution_moments(
+            fH[:,:,0], vr, vx, ("axial_flux",),
+            dvr_vol=dvr_vol, dvx=dvx, axial_indices=vx > 0,
+        )["axial_flux"]
+        gammax_minus = self.vth*integrate_distribution_moments(
+            fH[:,:,0], vr, vx, ("axial_flux",),
+            dvr_vol=dvr_vol, dvx=dvx, axial_indices=vx < 0,
+        )["axial_flux"]
+        self.GammaxH_incoming_center = float(gammax_plus)
+        self.GammaxH_outgoing_center = float(gammax_minus)
         AlbedoH = 0.0
         if np.abs(gammax_plus) > 0:
             AlbedoH = -gammax_minus/gammax_plus
@@ -923,10 +977,23 @@ class KineticH:
         self.fHBC_input = np.zeros(self.fHBC.shape)
         self.fHBC_input[:,self.vx_pos] = self.fHBC[:,self.vx_pos]
         gamma_input = 1.0
-        if abs(self.GammaxHBC) > 0:
-            gamma_input = self.vth*np.sum(self.dvr_vol*(self.fHBC_input @ (self.mesh.vx*self.dvx)))
-        ratio = abs(self.GammaxHBC) / gamma_input
-        self.fHBC_input = self.fHBC_input*ratio
+        ratio = 1.0
+        target_flux = float(self.GammaxHBC)
+        if not np.isfinite(target_flux) or target_flux < 0:
+            raise ValueError("Incoming particle flux must be finite and nonnegative")
+        target_flux = abs(target_flux)
+        if target_flux == 0:
+            self.fHBC_input[:] = 0.0
+            self.fHBC = self.fHBC_input
+        elif target_flux > 0:
+            gamma_input = self.vth*integrate_distribution_moments(
+                self.fHBC_input, self.mesh.vr, self.mesh.vx, ("axial_flux",),
+                dvr_vol=self.dvr_vol, dvx=self.dvx,
+            )["axial_flux"]
+            if not np.isfinite(gamma_input) or gamma_input <= 0:
+                raise ValueError("Cannot normalize atomic boundary with zero or nonfinite incoming flux")
+            ratio = target_flux/gamma_input
+            self.fHBC_input = self.fHBC_input*ratio
         if abs(ratio - 1) > 0.01*self.truncate:
             self.fHBC = self.fHBC_input
 
@@ -1263,12 +1330,21 @@ class KineticH:
 
         # Compute x flow velocity and temperature of molecular species
         for k in range(self.nx):
-            self.H2_Moments.nH2[k] = np.sum(self.dvr_vol*(fH2[:,:,k] @ self.dvx))
+            base_moments = integrate_distribution_moments(
+                fH2[:,:,k], self.mesh.vr, self.mesh.vx, ("density", "axial_flux"),
+                dvr_vol=self.dvr_vol, dvx=self.dvx,
+            )
+            self.H2_Moments.nH2[k] = base_moments["density"]
             if self.H2_Moments.nH2[k] <= 0:
                 continue
-            self.H2_Moments.VxH2[k] = self.vth*np.sum(self.dvr_vol*(fH2[:,:,k] @ (self.mesh.vx*self.dvx))) / self.H2_Moments.nH2[k]
-            vr2vx2_ran2 = self.mesh.vr[:, None]**2 + (self.mesh.vx[None, :] - self.H2_Moments.VxH2[k]/self.vth)**2
-            self.H2_Moments.TH2[k] = (2*self.mu*CONST.H_MASS)*(self.vth**2)*np.sum(self.dvr_vol*((vr2vx2_ran2*fH2[:,:,k]) @ self.dvx)) / (3*CONST.Q*self.H2_Moments.nH2[k])
+            self.H2_Moments.VxH2[k] = self.vth*base_moments["axial_flux"] / self.H2_Moments.nH2[k]
+            reference_velocity = self.H2_Moments.VxH2[k]/self.vth
+            random_energy = integrate_distribution_moments(
+                fH2[:,:,k], self.mesh.vr, self.mesh.vx, ("total_random_energy",),
+                dvr_vol=self.dvr_vol, dvx=self.dvx,
+                reference_velocity=reference_velocity,
+            )["total_random_energy"]
+            self.H2_Moments.TH2[k] = (2*self.mu*CONST.H_MASS)*(self.vth**2)*random_energy / (3*CONST.Q*self.H2_Moments.nH2[k])
 
 
     def _compute_ni(self, nHP):
@@ -1428,7 +1504,7 @@ class KineticH:
         vbar_test = np.zeros((self.nvr,self.nvx))
         vbar_test[:] = (_vbar_test @ self.dtheta).reshape(vbar_test.shape, order='F')
         for k in range(self.nx):
-            vbar = np.sum(self.dvr_vol*((vbar_test*Maxwell[:,:,k]) @ self.dvx))
+            vbar = integrate_center_distribution(vbar_test*Maxwell[:,:,k], self.dvr_vol, self.dvx)
             vbar_exact = 2*self.vth*np.sqrt(self.mesh.Ti[k]/self.mesh.Tnorm) / np.sqrt(np.pi)
             self.Errors.vbar_error[k] = abs(vbar-vbar_exact) / vbar_exact
         if self.debrief > 0:

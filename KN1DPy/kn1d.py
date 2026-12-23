@@ -8,6 +8,12 @@ from scipy import interpolate
 
 from .common import constants as CONST
 from .create_shifted_maxwellian import create_shifted_maxwellian
+from .distribution_integration import (
+    integrate_center_distribution,
+    integrate_distribution_moments,
+    validate_distribution_integration_method,
+    total_kinetic_energy_flux,
+)
 from .interp_fvrvxx import interp_fvrvxx
 from .kinetic_h import KineticH
 from .kinetic_h2 import KineticH2
@@ -59,6 +65,150 @@ class KN1DResults:
 
     # Combined
     GammaHLim: NDArray
+    distribution_integration: str = 'center'
+    nH2_pchip: NDArray | None = None
+    GammaxH2_pchip: NDArray | None = None
+    VxH2_pchip: NDArray | None = None
+    pH2_pchip: NDArray | None = None
+    TH2_pchip: NDArray | None = None
+    piH2_xx_pchip: NDArray | None = None
+    piH2_yy_pchip: NDArray | None = None
+    piH2_zz_pchip: NDArray | None = None
+    qxH2_pchip: NDArray | None = None
+    qxH2_total_pchip: NDArray | None = None
+    nH_pchip: NDArray | None = None
+    GammaxH_pchip: NDArray | None = None
+    VxH_pchip: NDArray | None = None
+    pH_pchip: NDArray | None = None
+    TH_pchip: NDArray | None = None
+    piH_xx_pchip: NDArray | None = None
+    piH_yy_pchip: NDArray | None = None
+    piH_zz_pchip: NDArray | None = None
+    qxH_pchip: NDArray | None = None
+    qxH_total_pchip: NDArray | None = None
+
+
+def coupled_wall_particle_balance(
+    molecular_incoming_flux,
+    molecular_outgoing_flux,
+    atomic_outgoing_flux,
+    source_integral,
+    wall_source_integral,
+    prescribed_molecular_incoming_flux,
+):
+    """Return center-discretized wall balance and source adjustment.
+
+    All flux arguments are positive magnitudes; ``prescribed_molecular_incoming_flux``
+    is retained separately from the discrete incoming flux used in the balance.
+    """
+    molecular_incoming_flux = float(molecular_incoming_flux)
+    molecular_outgoing_flux = float(molecular_outgoing_flux)
+    atomic_outgoing_flux = float(atomic_outgoing_flux)
+    if (
+        molecular_incoming_flux < 0.0
+        or molecular_outgoing_flux < 0.0
+        or atomic_outgoing_flux < 0.0
+    ):
+        raise ValueError("Wall particle-balance flux magnitudes must be nonnegative")
+    source_integral = float(source_integral)
+    wall_source_integral = float(wall_source_integral)
+    prescribed_molecular_incoming_flux = float(prescribed_molecular_incoming_flux)
+    total_source = source_integral + wall_source_integral
+    albedo = (
+        molecular_outgoing_flux/molecular_incoming_flux
+        if molecular_incoming_flux != 0.0
+        else 0.0
+    )
+    molecular_net_flux = molecular_incoming_flux-molecular_outgoing_flux
+    epsilon = np.divide(2.0*molecular_outgoing_flux, total_source)
+    alpha_plus_one_rh0_dis = np.divide(
+        atomic_outgoing_flux,
+        (1.0 - 0.5*epsilon)*total_source + molecular_incoming_flux,
+    )
+    hydrogen_wall_residual = 2.0*molecular_net_flux-atomic_outgoing_flux
+    d_eh_d_si = -epsilon-alpha_plus_one_rh0_dis*(1.0 - 0.5*epsilon)
+    delta_si = np.divide(-hydrogen_wall_residual, d_eh_d_si)
+    normalized_hydrogen_wall_residual = np.divide(
+        np.abs(hydrogen_wall_residual),
+        np.max(np.abs(np.array([2.0*molecular_net_flux, atomic_outgoing_flux]))),
+    )
+    return dict(
+        molecular_incoming_flux=molecular_incoming_flux,
+        molecular_outgoing_flux=molecular_outgoing_flux,
+        molecular_net_flux=molecular_net_flux,
+        atomic_outgoing_flux=atomic_outgoing_flux,
+        prescribed_molecular_incoming_flux=prescribed_molecular_incoming_flux,
+        total_source=total_source,
+        Epsilon=epsilon,
+        alphaplus1RH0Dis=alpha_plus_one_rh0_dis,
+        EH=hydrogen_wall_residual,
+        albedo=albedo,
+        dEHdSI=d_eh_d_si,
+        Delta_SI=delta_si,
+        updated_SI=source_integral+delta_si,
+        nEH=normalized_hydrogen_wall_residual,
+    )
+
+
+def _physical_moment_report(n, gammax, vx, p, pi_xx, pi_yy, qx, mass):
+    th = np.divide(p, n, out=np.zeros_like(p), where=n != 0.0)
+    pi_zz = pi_yy.copy()
+    qx_total = total_kinetic_energy_flux(
+        n, mass, vx, p, pi_xx, qx, q=CONST.Q,
+    )
+    return dict(
+        n=n, Gammax=gammax, Vx=vx, p=p, TH=th,
+        pi_xx=pi_xx, pi_yy=pi_yy, pi_zz=pi_zz,
+        qx=qx, qx_total=qx_total,
+    )
+
+
+def _pchip_physical_moment_report(distribution, mesh, mu, vth, vdiff, molecular=False):
+    mass = (2*mu*CONST.H_MASS) if molecular else (mu*CONST.H_MASS)
+    n = np.zeros(mesh.x.size)
+    gammax = np.zeros(mesh.x.size)
+    vx = np.zeros(mesh.x.size)
+    p = np.zeros(mesh.x.size)
+    pi_xx = np.zeros(mesh.x.size)
+    pi_yy = np.zeros(mesh.x.size)
+    qx = np.zeros(mesh.x.size)
+    for k in range(mesh.x.size):
+        group = integrate_distribution_moments(
+            distribution[:, :, k],
+            mesh.vr,
+            mesh.vx,
+            (
+                "density",
+                "axial_flux",
+                "radial_second",
+                "axial_second_centered",
+                "total_random_energy",
+                "axial_energy_flux",
+            ),
+            vdiff=vdiff,
+            method="pchip",
+            reference_velocity=None,
+        )
+        n[k] = group["density"]
+        gammax[k] = vth*group["axial_flux"]
+        vx[k] = gammax[k]/n[k] if n[k] != 0.0 else 0.0
+        p[k] = (mass*vth**2/(3*CONST.Q))*group["total_random_energy"]
+        pi_xx[k] = (mass*vth**2/CONST.Q)*group["axial_second_centered"]-p[k]
+        pi_yy[k] = 0.5*(mass*vth**2/CONST.Q)*group["radial_second"]-p[k]
+        qx[k] = 0.5*mass*vth**3*group["axial_energy_flux"]
+
+    return _physical_moment_report(
+        n, gammax, vx, p, pi_xx, pi_yy, qx,
+        mass,
+    )
+
+
+def _pchip_h2_final_moments(fH2, mesh, mu, vth, vdiff):
+    return _pchip_physical_moment_report(fH2, mesh, mu, vth, vdiff, molecular=True)
+
+
+def _pchip_h_final_moments(fH, mesh, mu, vth, vdiff):
+    return _pchip_physical_moment_report(fH, mesh, mu, vth, vdiff, molecular=False)
 
 
 
@@ -71,7 +221,8 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
          config = None,
          config_path = None,
          return_gen0 = False, return_all_generations = False,
-         return_fH_gen0 = False) -> dict:
+         return_fH_gen0 = False,
+         distribution_integration = None) -> dict:
     '''
     Computes the molecular and atomic neutral profiles for inputted profiles
     of Ti(x), Te(x), n(x), and molecular neutral pressure, GaugeH2, at the boundary using
@@ -124,6 +275,12 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
             Maximum number of outer fH/fH2 iterations before giving up. This guards against
             the loop cycling between two nearly identical states without ever meeting
             `truncate`. A warning is printed if the cap is reached.
+        distribution_integration : {"center", "pchip"}, optional
+            Selects final H/H2 physical moments and, for H2, molecular boundary
+            normalization when a compatible smooth parent is explicitly supplied.
+            Missing parents use center boundary normalization. Default is "center".
+            Discrete transport and coupled wall particle accounting, compensation,
+            remapping, internal kinetic moments, and collisions remain center-based.
 
     Returns
     -------
@@ -169,6 +326,12 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
     valid_h2_rates = VALID_H2_RATE_OPTIONS
     valid_elastic_rates = VALID_ELASTIC_RATE_OPTIONS
     cfg_h, coll_h, cfg_h2, coll_h2 = convert_config_dict_to_dataclasses(config) if isinstance(config, dict) else convert_config_file_to_dataclasses(config_path or './config.toml')
+    selected_integration = (
+        distribution_integration
+        if distribution_integration is not None
+        else cfg_h.distribution_integration
+    )
+    selected_integration = validate_distribution_integration_method(selected_integration)
     ion_rate_option = cfg_h.ion_rate
     recomb_rate_option = cfg_h.recomb_rate
     if cfg_h.cx_rate not in valid_cx_rates:
@@ -267,7 +430,8 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
     Tmaxwell = np.array([CONST.TWALL])
     vx_shift = np.array([0.0])
     Maxwell = create_shifted_maxwellian(kh2_mesh.vr, kh2_mesh.vx, Tmaxwell, vx_shift, mu, 2, kh2_mesh.Tnorm)
-    fh2BC[:,ipM] = Maxwell[:,ipM,0]
+    full_fh2BC = Maxwell[:,:,0].copy()
+    fh2BC[:,ipM] = full_fh2BC[:,ipM]
 
     # Compute NuLoss (Cs/LC)
     Cs_LC = np.zeros(LC.size)
@@ -317,25 +481,36 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
 
     #  Test for v0_bar consistency in the numerics by computing it from a half maxwellian at the wall temperature
 
-    nbarHMax = np.sum(kh2_differentials.dvr_vol*(fh2BC @ kh2_differentials.dvx))
-    vbarM = 2*vthM*np.sum(kh2_differentials.dvr_vol*(fh2BC @ (kh2_mesh.vx*kh2_differentials.dvx)))/nbarHMax
+    wall_moments = integrate_distribution_moments(
+        fh2BC, kh2_mesh.vr, kh2_mesh.vx, ("density", "axial_flux"),
+        vdiff=kh2_differentials,
+        axial_indices=kh2_mesh.vx > 0,
+    )
+    nbarHMax = wall_moments["density"]
+    fh2BC_axial_flux = wall_moments["axial_flux"]
+    vbarM = 2*vthM*fh2BC_axial_flux/nbarHMax
     vbarM_error = abs(vbarM - v0_bar)/max(vbarM, v0_bar)
-
-    vr2vx2_ran2 = np.zeros((kh2_mesh.vr.size,kh2_mesh.vx.size))
 
     mwell = Maxwell[:,:,0]
 
-    nbarMax = np.sum(kh2_differentials.dvr_vol*(mwell @ kh2_differentials.dvx))
-    UxMax = vthM*np.sum(kh2_differentials.dvr_vol*(mwell @ (kh2_mesh.vx*kh2_differentials.dvx)))/nbarMax
+    maxwell_moments = integrate_distribution_moments(
+        mwell, kh2_mesh.vr, kh2_mesh.vx, ("density", "axial_flux"),
+        vdiff=kh2_differentials,
+    )
+    nbarMax = maxwell_moments["density"]
+    UxMax = vthM*maxwell_moments["axial_flux"]/nbarMax
 
-    for i in range(kh2_mesh.vr.size):
-        vr2vx2_ran2[i,:] = kh2_mesh.vr[i]**2 + (kh2_mesh.vx - UxMax/vthM)**2
-    TMax = 2*mu*CONST.H_MASS*(vthM**2)*np.sum(kh2_differentials.dvr_vol*((vr2vx2_ran2*mwell) @ kh2_differentials.dvx))/(3*CONST.Q*nbarMax)
+    TMax = 2*mu*CONST.H_MASS*(vthM**2)*integrate_distribution_moments(
+        mwell, kh2_mesh.vr, kh2_mesh.vx, ("total_random_energy",),
+        vdiff=kh2_differentials, reference_velocity=UxMax/vthM,
+    )["total_random_energy"]/(3*CONST.Q*nbarMax)
 
-    UxHMax = vthM*np.sum(kh2_differentials.dvr_vol*(fh2BC @ (kh2_mesh.vx*kh2_differentials.dvx)))/nbarHMax
-    for i in range(kh2_mesh.vr.size):
-        vr2vx2_ran2[i,:] = kh2_mesh.vr[i]**2 + (kh2_mesh.vx - UxHMax/vthM)**2
-    THMax = (2*mu*CONST.H_MASS)*(vthM**2)*np.sum(kh2_differentials.dvr_vol*((vr2vx2_ran2*fh2BC) @ kh2_differentials.dvx))/(3*CONST.Q*nbarHMax)
+    UxHMax = vthM*fh2BC_axial_flux/nbarHMax
+    THMax = (2*mu*CONST.H_MASS)*(vthM**2)*integrate_distribution_moments(
+        fh2BC, kh2_mesh.vr, kh2_mesh.vx, ("total_random_energy",),
+        vdiff=kh2_differentials, reference_velocity=UxHMax/vthM,
+        axial_indices=kh2_mesh.vx > 0,
+    )["total_random_energy"]/(3*CONST.Q*nbarHMax)
 
     if compute_errors and debrief:
         print(prompt+'VbarM_error: '+sval(vbarM_error))
@@ -352,12 +527,15 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
                          compute_errors=compute_errors, debrief=Hdebrief, debug=Hdebug,
                          config=cfg_h, coll_config=coll_h,
                          return_gen0=return_gen0, return_all_generations=return_all_generations,
-                         return_fH_gen0=return_fH_gen0)
+                         return_fH_gen0=return_fH_gen0,
+                         distribution_integration=selected_integration)
 
     kinetic_h2 = KineticH2(kh2_mesh, mu, vxiM, fh2BC, GammaxH2BC, NuLoss, SH2,
                             compute_h_source=True, ni_correct=True, truncate=truncate, max_gen=max_gen,
                             compute_errors=compute_errors, debrief=H2debrief, debug=H2debug,
-                            config=cfg_h2, coll_config=coll_h2)
+                            config=cfg_h2, coll_config=coll_h2,
+                            distribution_integration=selected_integration,
+                            full_fH2BC=full_fh2BC)
 
 
     # --- Begin Iteration ---
@@ -414,28 +592,48 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
         # (See notes "Procedure to adjust the normalization of the molecular source at the
         # limiters (SpH2) to attain a net zero atom/molecule flux from wall")
 
-        # Compute SI, GammaH2Wall_minus, and GammaHWall_minus
+        # Compute source integrals and the coupled wall particle balance
         SI = np.trapezoid(SpH2, kh2_mesh.x)
         SwallI = np.trapezoid(0.5*SideWallHM, kh2_mesh.x)
-        GammaH2Wall_minus = kh2_results.AlbedoH2*GammaxH2BC
-        GammaHWall_minus = -kh_results.GammaxH[0]
-
-        # Compute Epsilon and alphaplus1RH0Dis
-        Epsilon = 2*GammaH2Wall_minus / (SI+SwallI)
-        alphaplus1RH0Dis = GammaHWall_minus / ((1 - 0.5*Epsilon)*(SI + SwallI) + GammaxH2BC)
-
-        # Compute flux error, EH, and dEHdSI
-        EH = 2*kh2_results.GammaxH2[0] - GammaHWall_minus
-        dEHdSI = -Epsilon - alphaplus1RH0Dis*(1 - 0.5*Epsilon)
+        molecular_incoming_center = kinetic_h2.GammaxH2_incoming_center
+        molecular_outgoing_center_signed = kinetic_h2.GammaxH2_outgoing_center
+        if molecular_incoming_center < 0.0 or molecular_outgoing_center_signed > 0.0:
+            raise ValueError("Center-integrated molecular boundary flux has an unexpected sign")
+        molecular_outgoing_center = -molecular_outgoing_center_signed
+        atomic_outgoing_center = float(-kh_results.GammaxH[0])
+        if atomic_outgoing_center < 0.0:
+            raise ValueError("Center-integrated atomic outgoing flux has an unexpected sign")
+        particle_balance = coupled_wall_particle_balance(
+            molecular_incoming_center,
+            molecular_outgoing_center,
+            atomic_outgoing_center,
+            SI,
+            SwallI,
+            GammaxH2BC,
+        )
+        molecular_flux_tolerance = 1e-12*max(
+            abs(molecular_incoming_center),
+            abs(molecular_outgoing_center),
+        )
+        if not np.isclose(
+            particle_balance["molecular_net_flux"],
+            kh2_results.GammaxH2[0],
+            rtol=1e-12,
+            atol=molecular_flux_tolerance,
+        ):
+            raise RuntimeError(
+                "Center-integrated molecular incoming minus outgoing flux does not "
+                "match kh2_results.GammaxH2[0]"
+            )
+        EH = particle_balance["EH"]
 
         # Option: print normalized flux error
-        nEH = np.abs(EH) / np.max(np.abs(np.array([2*kh2_results.GammaxH2[0], GammaHWall_minus] )))
+        nEH = particle_balance["nEH"]
         if debrief and compute_errors:
             print(prompt, 'Normalized Hydrogen Flux Error: ', sval(nEH))
 
         # Compute Adjustment
-        Delta_SI = -EH/dEHdSI
-        SI = SI + Delta_SI
+        SI = particle_balance["updated_SI"]
 
         # Rescale SpH2 to have new integral value, SI
         SpH2 = SI*SpH2_hat
@@ -470,6 +668,24 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
             break
 
     # --- End Iteration ---
+
+    pchip_h2 = None
+    pchip_h = None
+    if selected_integration == "pchip":
+        pchip_h2 = _pchip_h2_final_moments(
+            kh2_results.fH2,
+            kh2_mesh,
+            mu,
+            np.sqrt(2*CONST.Q*kh2_mesh.Tnorm/(mu*CONST.H_MASS)),
+            kh2_differentials,
+        )
+        pchip_h = _pchip_h_final_moments(
+            kh_results.fH,
+            kh_mesh,
+            mu,
+            np.sqrt(2*CONST.Q*kh_mesh.Tnorm/(mu*CONST.H_MASS)),
+            kh_differentials,
+        )
 
     #NOTE Add gammaHLim
     gamma_h2 = np.interp(kh_mesh.x, kh2_mesh.x, kh2_results.GammaxH2)
@@ -554,7 +770,19 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
             EW_H2=kinetic_h2.Output.EW_H2,
             Epara_PerpH2_H2=kinetic_h2.Output.Epara_PerpH2_H2,
             GammaxH2_plus=kh2_results.GammaxH2[0],
-            GammaxH2_minus=kh2_results.GammaxH2[-1])
+            GammaxH2_minus=kh2_results.GammaxH2[-1],
+            **({
+                'nH2_pchip': pchip_h2['n'],
+                'GammaxH2_pchip': pchip_h2['Gammax'],
+                'VxH2_pchip': pchip_h2['Vx'],
+                'pH2_pchip': pchip_h2['p'],
+                'TH2_pchip': pchip_h2['TH'],
+                'piH2_xx_pchip': pchip_h2['pi_xx'],
+                'piH2_yy_pchip': pchip_h2['pi_yy'],
+                'piH2_zz_pchip': pchip_h2['pi_zz'],
+                'qxH2_pchip': pchip_h2['qx'],
+                'qxH2_total_pchip': pchip_h2['qx_total'],
+            } if pchip_h2 is not None else {}))
 
     # KN1D_H: full atomic output
     np.savez(out_dir / 'KN1D_H.npz',
@@ -595,11 +823,24 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
             Balmer=Balmer,
             **({'nH_gen0': kh_results.nH_gen0} if kh_results.nH_gen0 is not None else {}),
             **({'nH_generations': kh_results.nH_generations} if kh_results.nH_generations is not None else {}),
-            **({'fH_gen0': kh_results.fH_gen0} if kh_results.fH_gen0 is not None else {}))
+            **({'fH_gen0': kh_results.fH_gen0} if kh_results.fH_gen0 is not None else {}),
+            **({
+                'nH_pchip': pchip_h['n'],
+                'GammaxH_pchip': pchip_h['Gammax'],
+                'VxH_pchip': pchip_h['Vx'],
+                'pH_pchip': pchip_h['p'],
+                'TH_pchip': pchip_h['TH'],
+                'piH_xx_pchip': pchip_h['pi_xx'],
+                'piH_yy_pchip': pchip_h['pi_yy'],
+                'piH_zz_pchip': pchip_h['pi_zz'],
+                'qxH_pchip': pchip_h['qx'],
+                'qxH_total_pchip': pchip_h['qx_total'],
+            } if pchip_h is not None else {}))
 
     # config snapshot — read before opening to avoid truncating the source file
     if config_path is not None:
         config_snapshot = get_config(config_path)
+        config_snapshot.setdefault("numerical", {})["distribution_integration"] = selected_integration
         config_toml = out_dir / 'config.toml'
         with config_toml.open('wb') as f:
             tomli_w.dump(config_snapshot, f)
@@ -627,6 +868,27 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
                           Lyman,
                           Balmer,
 
-                          GammaHLim)
+                          GammaHLim,
+                          distribution_integration=selected_integration,
+                          nH2_pchip=(pchip_h2['n'] if pchip_h2 is not None else None),
+                          GammaxH2_pchip=(pchip_h2['Gammax'] if pchip_h2 is not None else None),
+                          VxH2_pchip=(pchip_h2['Vx'] if pchip_h2 is not None else None),
+                          pH2_pchip=(pchip_h2['p'] if pchip_h2 is not None else None),
+                          TH2_pchip=(pchip_h2['TH'] if pchip_h2 is not None else None),
+                          piH2_xx_pchip=(pchip_h2['pi_xx'] if pchip_h2 is not None else None),
+                          piH2_yy_pchip=(pchip_h2['pi_yy'] if pchip_h2 is not None else None),
+                          piH2_zz_pchip=(pchip_h2['pi_zz'] if pchip_h2 is not None else None),
+                          qxH2_pchip=(pchip_h2['qx'] if pchip_h2 is not None else None),
+                          qxH2_total_pchip=(pchip_h2['qx_total'] if pchip_h2 is not None else None),
+                          nH_pchip=(pchip_h['n'] if pchip_h is not None else None),
+                          GammaxH_pchip=(pchip_h['Gammax'] if pchip_h is not None else None),
+                          VxH_pchip=(pchip_h['Vx'] if pchip_h is not None else None),
+                          pH_pchip=(pchip_h['p'] if pchip_h is not None else None),
+                          TH_pchip=(pchip_h['TH'] if pchip_h is not None else None),
+                          piH_xx_pchip=(pchip_h['pi_xx'] if pchip_h is not None else None),
+                          piH_yy_pchip=(pchip_h['pi_yy'] if pchip_h is not None else None),
+                          piH_zz_pchip=(pchip_h['pi_zz'] if pchip_h is not None else None),
+                          qxH_pchip=(pchip_h['qx'] if pchip_h is not None else None),
+                          qxH_total_pchip=(pchip_h['qx_total'] if pchip_h is not None else None))
 
     return results

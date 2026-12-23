@@ -38,6 +38,14 @@ def test_missing_config_keys_use_verified_dataclass_defaults():
     assert config.recomb_rate is None
     assert collisions.H_P_CX is False
     assert collisions.SIMPLE_CX is False
+    assert config.distribution_integration == "center"
+
+
+def test_numerical_config_distribution_integration_is_propagated():
+    config = {"numerical": {"distribution_integration": "pchip"}}
+    kh_config, _, kh2_config, _ = convert_config_dict_to_dataclasses(config)
+    assert kh_config.distribution_integration == "pchip"
+    assert kh2_config.distribution_integration == "pchip"
 
 
 @pytest.mark.parametrize(
