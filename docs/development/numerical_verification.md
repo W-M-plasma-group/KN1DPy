@@ -1223,4 +1223,398 @@ A 1,225-case sweep using `KineticMesh.create_vr_vx_mesh` found no radial or axia
 - The new center runs' distributions, source profiles, `QH_total`/`QH2_total` profiles, and convergence histories match the frozen center results to roundoff. Frozen `qxH_total`/`qxH2_total` fields are a material exception: their stored velocity-integral consistency errors are about `0.9997`–`0.99997`, while the new runs pass the same consistency check at about `2e-16`–`5e-16`. The original source corresponding to the frozen energy-flux fields is unavailable, so no historical cause is asserted; no comparison tolerance was changed.
 - Every run emitted the same two `interp_fvrvxx.py` boundary warnings (nonzero `fb` at `max(Xa)` and `min(Vra)`). No run failed. Peak RSS was unavailable.
 - Outputs and comparison tables are retained locally under ignored `Results/production_boundary_benchmarks/`: per-case final distributions, intermediate distribution checkpoints, convergence histories, timings, boundary diagnostics, wall particle-balance/source-adjustment histories, and the `taskd_boundary_validation.csv`, `center_frozen_comparison.csv`, `center_convergence_comparison.csv`, and `center_energy_flux_consistency.csv` comparisons. These generated results are intentionally not committed.
-- The detailed center-versus-PCHIP scientific interpretation was completed separately as Task E3; this entry records the E2 execution and numerical verification.
+- The detailed center-versus-PCHIP scientific interpretation is recorded in Task E3 below.
+
+### Task E3 offline four-way moment comparison
+
+- [`e3_offline_moment_comparison.py`](../../scripts/e3_offline_moment_comparison.py) reads the saved C-Mod and MAST-U center-boundary and PCHIP-boundary distributions. It does not rerun either kinetic solver or alter the E2 inputs and artifacts.
+- For each device and species (H/H2), both saved kinetic solutions are evaluated with center and PCHIP integration for density, particle flux, mean velocity, pressure, temperature, conductive heat flux, and total kinetic energy flux. The script reuses `_physical_moment_report`, `_pchip_h_final_moments`, and `_pchip_h2_final_moments`; the center path uses the shared production center integration interface.
+- Recomputed center reports and PCHIP reports from the PCHIP-boundary runs match all corresponding saved production moment arrays. Twelve stored report groups (seven moments each) were compared; the largest scale-normalized maximum difference was `3.39192e-16`. The four PCHIP reports for center-boundary solutions were not stored by the original center runs and are explicitly marked `not_stored` in the validation table; those moments were computed offline from the saved distributions.
+- `moment_summary.csv` reports unweighted spatial profile mean/minimum/maximum for each of the four combinations. Integration and kinetic-solution effects are reported separately as RMS and maximum absolute profile differences normalized by the largest absolute value among that metric's four profiles. The following entries are the largest normalized RMS over the seven moments for each device/species:
+
+  | Device/species | Integration effect: center-boundary solution | Integration effect: PCHIP-boundary solution | Boundary-solution effect: center integration | Boundary-solution effect: PCHIP integration |
+  |---|---:|---:|---:|---:|
+  | C-Mod H | 2.9234% | 3.7362% | 8.5580% | 8.8954% |
+  | C-Mod H2 | 9.4255% | 9.4258% | 11.0791% | 11.8814% |
+  | MAST-U H | 4.2528% | 5.4379% | 15.3479% | 14.5594% |
+  | MAST-U H2 | 12.0267% | 12.0192% | 14.8257% | 16.0189% |
+
+- As one concrete four-way profile summary, the unweighted C-Mod H density means are `3.389494e16`, `3.156024e16`, `4.332168e16`, and `4.033763e16 m^-3`, ordered center-boundary/center integration, center-boundary/PCHIP integration, PCHIP-boundary/center integration, PCHIP-boundary/PCHIP integration. The corresponding total kinetic energy flux means are `2168.213`, `2212.660`, `2771.409`, and `2828.213 W m^-2`.
+- The RMS and maximum effects are profile comparisons normalized per moment; integration and boundary-solution effects need not add independently. Their interaction is included in the CSV.
+- Four spatial coordinate arrays and 112 four-way moment profile arrays are retained in `Results/production_boundary_benchmarks/E3_offline_moment_comparison/four_way_moment_profiles.npz`; the concise table, saved-output validation, and method metadata are in `moment_summary.csv`, `report_validation.csv`, and `metadata.json` in the same ignored directory. The output contains 28 summary rows and all 116 saved arrays were finite.
+- Reproduce the offline comparison from the repository root with `.\.venv\Scripts\python.exe scripts\e3_offline_moment_comparison.py`. The default output directory is non-overwriting; use `--output-dir <new-path>` to retain a separate rerun.
+
+### Task F2A PCHIP-consistent compensation prototype
+
+- [`compensate_distribution_pchip`](../../KN1DPy/create_shifted_maxwellian.py) is an opt-in shared method taking a sampled distribution, velocity grid, physical thermal speed and mass, and target density, axial momentum, and total kinetic-energy density. It is not connected to `create_shifted_maxwellian` or remapping.
+- The initial F2A prototype applied legacy center compensation (its A/B redistribution patterns and linear response) once to seed the shape. Subsequent corrections used a two-parameter exponential tilt in normalized axial velocity and squared speed. A finite-difference Jacobian is recomputed from full-space PCHIP moments at every Newton step; backtracking accepts only a reducing residual. Positive amplitude homogeneity then sets the requested PCHIP density without another reconstruction. The refinement below changes center seeding to an opt-in comparison path.
+- Residuals are normalized by target thermal velocity and second-moment scales. The solver has a 30-step default cap, `1e-10` normalized tolerance, positivity-preserving shape updates for nonnegative inputs, a bulk-flow-energy feasibility check, and explicit errors for singular response, stalled line search, or nonconvergence. Diagnostics report accepted iterations, PCHIP reconstructions, final density scale, and normalized residuals.
+- Focused tests use an asymmetric non-Maxwellian positive distribution at amplitudes `1e-12`, `1`, and `1e12`, verify all three PCHIP targets and nonnegativity, and reject a target below the bulk-flow energy. `tests/test_distribution_compensation.py`: **10 passed**.
+- The saved Task D C-Mod and MAST-U stationary wall Maxwellians were each compared as exact sampled, existing center-compensated, and new PCHIP-compensated distributions under both methods. New compensation took 3 iterations and 16 PCHIP reconstructions in each case (0.0209 s C-Mod; 0.0201 s MAST-U). PCHIP-targeted density errors were at most `5.8e-16`; kinetic-energy errors were `3.3e-12` and `3.4e-12`; axial momentum remained at roundoff.
+- The PCHIP-compensated distributions differ from the exact sampled Maxwellian by `17.4188%` (C-Mod) and `17.4713%` (MAST-U) in cylindrical-volume-weighted L1. Their PCHIP incoming fluxes remain `1.262%` and `1.241%` above the analytical targets; parallel temperature differs by `2.488%` and `2.510%`, perpendicular temperature by `-1.261%` and `-1.251%`, and incoming energy flux by `3.143%` and `3.144%`. Matching full-space targets does not force the half-space metrics to match.
+- Results are retained under ignored `Results/f2a_pchip_compensation_assessment/`: `distributions_and_grids.npz`, full-space and incoming-half CSV tables, shape and timing tables, metadata, and a concise report. Reproduce from the repository root with `.\.venv\Scripts\python.exe scripts\f2a_pchip_compensation_assessment.py`; the default output directory refuses to overwrite an existing one.
+- This is initial verification on stationary Maxwellians only. Shifted-Maxwellian behavior, broader arbitrary-distribution attainability, and production/remapping activation remain for later review; no production simulations were run.
+
+### Task F2A refinement and grid convergence
+
+- The PCHIP method now evaluates the original distribution before any center operation. If normalized velocity and energy residuals and relative density residual are within tolerance, it returns an unchanged copy. If only density differs, it applies the positive uniform factor `target_density / PCHIP_density`; both paths use one PCHIP reconstruction and zero solver iterations. Focused tests cover both cases.
+- Center-seed ablation on the saved Task D grids: seeded solves took 3 iterations and 17 reconstructions per device; unseeded took 4 and 21. Seeded wall times were `0.0250/0.0229 s` (C-Mod/MAST-U), versus `0.0278/0.0284 s` unseeded, but seeded shape L1 changes versus the exact sample were worse: `0.17936/0.17994` versus `0.17574/0.17605`.
+- The separate fixed-domain convergence study uses the Task D stationary D2 wall Maxwellians and a half extent of eight wall thermal standard deviations (`6220.68 m/s` for both devices), with `nvr = 6, 8, 12, 16, 24, 32, 48, 64, 96, 128` and `nvx = 2*nvr`. At the coarsest grid, uncompensated center/PCHIP density errors are `+8.993%/+0.01881%`; kinetic-energy errors are `+1.465%/+10.796%`. At `nvr=128`, they fall to `+0.01628%/+0.00008967%` for density and `+0.005423%/+0.0001526%` for kinetic energy. Center and PCHIP initial density scales move from `0.917494/0.999812` at `nvr=6` to `0.999837/0.9999991` at `nvr=128`.
+- All successful compensated grid cases meet their method-specific full-space density, momentum, and kinetic-energy targets to floating-point or solver tolerance. At `nvr=128`, unseeded PCHIP compensation has relative density error below `1.2e-16`, characteristic-scaled momentum error below `6e-17`, and kinetic-energy error below `4.0e-13`; its shape L1 change is `5.82e-7`, compared with `9.92e-5` for center compensation and `9.67e-6` for the seeded PCHIP solve.
+- Half-space metrics remain unconstrained by compensation. At `nvr=128`, unseeded PCHIP incoming flux, parallel temperature, perpendicular temperature, and energy-flux errors are `+1.04e-6`, `-2.58e-6`, `-1.94e-7`, and `+6.18e-7` relative. The corresponding center-compensated errors are `+2.16e-4`, `-4.57e-4`, `-5.45e-5`, and `+1.64e-4`.
+- Across all 20 device/resolution pairs, the unseeded solve used no more iterations, ran faster, and had smaller shape L1 change than the seeded solve. Although seeding reduced iterations and time on the original Task D grids, its accuracy and refined-grid cost were worse. The center seed therefore remains available only through the explicit `use_center_seed=True` comparison option and is **disabled by default**.
+- Focused compensation verification: **18 passed**. No solver simulations were run. Outputs are retained under ignored `Results/f2a_refinement_assessment/`: Task D seed-ablation results, uncompensated and compensated grid CSVs, finest-grid distributions, metadata, and report. Run from the repository root with `.\.venv\Scripts\python.exe scripts\f2a_refinement_assessment.py --output-dir Results\f2a_refinement_rerun` to preserve the existing output.
+
+### Task F2B shifted-Maxwellian compensation
+
+- `scripts/f2b_shifted_maxwellian_assessment.py` compares exact sampled, legacy center-compensated, and opt-in unseeded PCHIP-compensated distributions on the saved Task D C-Mod and MAST-U grids. Each device includes its saved stationary wall Maxwellian (verified array-identical to the regenerated sample), paired wall-temperature drifts of `+/-0.01 vth`, a colder `alpha=20` pair at `+/-0.1 vth`, and a broader `alpha=2` pair at `+/-0.5 vth`. No production solver or kinetic simulation is invoked.
+- Full-space and both signed half-space moments are evaluated with center and PCHIP integration and compared with independently integrated finite-domain shifted-Gaussian references. The tables include density, axial momentum, total kinetic-energy density, mean axial velocity, directional temperatures, signed and magnitude particle/energy fluxes, integration timings, and relative analytical errors. Distribution changes use one amplitude-independent volume-weighted relative L1 metric.
+- All 14 saved-grid PCHIP compensation cases converged in 4 iterations and 21 PCHIP reconstructions (`0.0205` to `0.0255 s` per solve). With PCHIP evaluation, the maximum absolute target errors were `3.5e-16` in density, `7.1e-12` in characteristic-scaled axial momentum, and `7.2e-11` in total kinetic energy. PCHIP compensation changed normalized distribution shape by `10.14%` to `31.52%` L1; matching the three full-space targets does not constrain the half-space metrics. Across saved-grid compensated PCHIP half-spaces, the maximum relative particle-flux, energy-flux, parallel-temperature, and perpendicular-temperature errors were `13.82%`, `15.54%`, `11.87%`, and `1.93%`.
+- Fixed-domain refinement uses uniform `nvr=8, 12, 16, 24, 32, 48, 64, 96` grids and the C-Mod saved outer face (`4.030821 vth`), for the `alpha=20, drift=+0.1 vth` and `alpha=2, drift=-0.5 vth` cases. The cold case's PCHIP response is singular at `nvr=8` and `12`; at `nvr=12`, 40 SciPy PCHIP slope RuntimeWarning occurrences (`overflow encountered in divide`) accompanied the infinite-condition-number singular-response failure. These warnings and failures are retained explicitly, not treated as successful compensation. Both cases converge from `nvr=16` upward. The PCHIP density scale approaches unity with refinement: cold `1.10990` at `nvr=16` to `1.00027` at `96`; broad `1.07024` at `8` to `1.00000064` at `96`.
+- The legacy center-compensated distribution was negative only in the coarsest `nvr=8` cold refinement case (minimum `-1.8567e18`); it was recorded without altering the existing center method. All successful PCHIP-compensated outputs remained nonnegative. The focused compensation suite reports **20 passed**. No production compensation activation, kinetic simulation, or benchmark overwrite occurred. Final generated arrays, analytical comparison tables, solver diagnostics, failures, warnings, metadata, and report are retained under ignored `Results/f2b_shifted_maxwellian_assessment_final2/`. Reproduce with `.\.venv\Scripts\python.exe scripts\f2b_shifted_maxwellian_assessment.py --output-dir Results\f2b_shifted_maxwellian_rerun`; specify a fresh output directory because existing destinations are never overwritten. Arbitrary non-Maxwellian attainability and broader robustness remain untested.
+
+### Task F2C non-Maxwellian compensation
+
+- `scripts/f2c_nonmaxwellian_assessment.py` assesses unequal-temperature/drift mixtures, asymmetric multipeaks, exact-zero support, a signed multipeak, and eight saved E2 slices (C-Mod/MAST-U, center/PCHIP solution, H/H2). Each saved slice is selected by maximum center-integrated density and projected through the existing raw remapping seam to a same-species velocity grid at twice the source resolution, with fixed domain extent. Targets are taken from the source distribution's center moments, except the separate zero-support impossibility case, whose positive-drift target is independently sampled.
+- The PCHIP tilt now evaluates exponential weights only on the nonzero input support. This prevents irrelevant exponent overflow at samples that are identically zero; exact zeros remain unchanged. Tests cover a convergent correction with zeros and a target whose mean velocity (+0.8) exceeds the interpolation support limit (-0.6). Center compensation succeeds for that target, while multiplicative PCHIP reports a singular response and is classified as structurally unattainable by the preserved support.
+- All eight successful PCHIP compensations (four synthetic and four saved H remaps) match full-space density, characteristic-scaled momentum, and kinetic energy to maximum absolute residuals `4.44e-16`, `4.54e-12`, and `4.25e-11`; shape L1 changes range from `0.57%` to `11.91%`. The four saved H2 PCHIP remaps failed with a singular nonlinear response and were retained as solver failures, not labeled mathematically unattainable. The assessment captured 188 SciPy PCHIP slope-division warnings. The center remaps all completed, with maximum target residuals `2.26e-5` in density, `1.94e-5` characteristic-scaled momentum, and `5.15e-4` in kinetic energy.
+- Half-space metrics remain unconstrained: across successful PCHIP cases, relative particle-flux and total-energy-flux changes reached `33.52%` and `61.02%`; the saved H remaps alone reached `11.41%` incoming and `5.23%` outgoing particle-flux changes, and up to `15.36%` incoming and `61.02%` outgoing energy-flux changes relative to the raw projection.
+- Run from the repository root with `.\.venv\Scripts\python.exe scripts\f2c_nonmaxwellian_assessment.py --output-dir Results\f2c_nonmaxwellian_assessment_rerun`; the runner refuses to overwrite an existing output directory. The accepted output contains `moment_metrics.csv`, `solver_summary.csv`, `failures.csv`, `warnings.csv`, `distributions.npz`, `metadata.json`, and `report.md` under ignored `Results/f2c_nonmaxwellian_assessment/`. Focused compensation tests report **23 passed**. No kinetic simulations were run, and production PCHIP compensation/remapping remains inactive. E2 coverage is limited to one selected spatial slice per device/method/species; H2 PCHIP singular-response failures remain unresolved.
+
+### Task F2C remapping-grid resolution
+
+- `scripts/f2c_remapping_resolution_assessment.py` repeats the saved E2 same-species remapping assessment on genuinely refined nonuniform destinations and exercises eight actual C-Mod/MAST-U `interp_fvrvxx(correct=1)` H↔H2 transfers using the saved source meshes and an overlapping spatial bracket. It reuses the saved uniform-grid stress results without modifying them. The runner refuses to overwrite an existing result directory.
+- Refined destinations retain all source centers and physical velocity-domain faces; radial and axial node counts change from 10×20 to 21×41 for H and 13×26 to 27×53 for H2. The first radial center and axial zero-crossing interval are each halved. Same-species H2 raw-projection center-integration energy residuals against center-source targets fall from the prior uniform stress cases (+342.7% C-Mod, +628.1% MAST-U) to +38.6–38.9%; this is substantially improved, but still not negligible. Both center-source and PCHIP-source target moments are saved and evaluated with both integration methods.
+- All eight refined same-species H2 PCHIP compensation target cases converge. PCHIP evaluation matches the selected source targets to near floating-point precision; target-preserving distribution-shape L1 changes are about 2.6–2.8% for PCHIP-source targets and 2.6–4.8% for center-source targets. Center compensation matches its center targets closely, while PCHIP evaluation of center-compensated outputs retains up to 3.1% energy residual. These comparisons separate integration-method effects from projection error.
+- The 16 successful refined-grid PCHIP solves used 4–6 iterations and 21–31 reconstructions, taking `0.0297–0.0734 s`; the eight linear center solves took `0.00076–0.00639 s` (3–25 iterations). Eight actual H→H2 PCHIP solves used 4–5 iterations and 21–26 reconstructions in `0.0235–0.0463 s`; actual `interp_fvrvxx(correct=1)` center calls took `0.00103–0.00234 s`. The eight failing H2→H PCHIP solves returned singular-response errors in `0.0081–0.0187 s`.
+- The actual cross-species H2→H raw projections remain problematic: against center-source targets, center-integrated kinetic-energy residuals are +956.8–957.1% for C-Mod and +7006.8–7009.4% for MAST-U. Each contains 128–150 exact zero samples on the destination grid. PCHIP compensation failed with an infinite-condition singular response in all eight H2→H target cases (two devices × two source solution modes × two target definitions). These are solver failures, not proven unattainable targets; the assessment does not clip or otherwise alter the distributions. H→H2 production center remaps were also captured; they contain signed samples, and the PCHIP compensator preserves rather than clips them.
+- Output is under ignored `Results/f2c_remapping_resolution_assessment/`: `moment_metrics.csv`, `solver_summary.csv`, `failures.csv`, `warnings.csv`, `grid_resolution.csv`, `source_target_comparison.csv`, `uniform_grid_stress_summary.csv`, `distributions.npz`, `metadata.json`, and `report.md`. The retained uniform output under `Results/f2c_nonmaxwellian_assessment/` was not changed. The new grid-geometry/assessment test plus the existing compensation tests report **24 passed**. No warnings were captured, no kinetic simulations were run, and production PCHIP compensation/remapping remains inactive. The outstanding H2→H singular responses and large cross-species raw-projection energy errors remain limitations, not reasons to alter the compensation algorithm in this assessment.
+
+### Task F2D1 PCHIP compensation feasibility
+
+- Added the nonnegative-PCHIP necessary moment bound in
+  `KN1DPy/distribution_integration.py` and apply it before the nonlinear
+  exponential-tilt solve in `KN1DPy/create_shifted_maxwellian.py`. The axial
+  lower bound is the convex envelope of \(x_i^2\) over the exact axial Gauss
+  nodes at the requested mean. The radial lower bound is \(v_{r,0}^2/3\) for
+  the nonnegative quadratic origin reconstruction, with the remaining radial
+  quadrature outside that interval. Signed input behavior, center compensation,
+  raw remapping, and production activation are unchanged.
+- `scripts/f2d1_pchip_compensation_assessment.py` reuses saved E2 production
+  configurations and F2A-F2C outputs. It captures all three actual transfers:
+  `fH -> fHM`, `fH2 -> fH2A`, and `fSH -> fSHA`, with center and PCHIP source
+  targets, actual center remap results, PCHIP residuals, shape changes,
+  positivity counts, iterations, reconstructions, and timings. No kinetic
+  simulations were run. Results are retained under
+  `Results/f2d1_pchip_compensation_assessment_final/`.
+- The bound classifies all eight actual H2-to-H targets as unattainable for a
+  nonnegative destination PCHIP reconstruction: normalized target second
+  moments are `0.002253-0.002519` (C-Mod) and `0.000379-0.000434` (MAST-U),
+  below respective lower bounds `0.005285` and `0.006002`. The raw projections
+  contain 150/128 zeros, and the unchanged center remap contains three
+  negative samples per case. This resolves the earlier F2C singular-response
+  uncertainty for these targets.
+- All eight H-to-H2 PCHIP target solves converge in 4-5 iterations and 21-26
+  reconstructions (`0.0212-0.0331 s`). Under PCHIP evaluation, maximum target residuals are
+  `4.44e-16` in density, `1.90e-14` in characteristic-scaled momentum, and
+  `1.74e-13` in kinetic energy. Shape L1 changes are `2.54%-10.81%`; the
+  signed-input outputs retain 9-18 negative samples without clipping.
+- All eight `fSH -> fSHA` target solves remain singular-response solver
+  failures. Their targets are above the necessary second-moment bound, so this
+  test does not prove infeasibility. Responses become singular after 2-3
+  iterations and 15-20 PCHIP reconstructions (`0.0230-0.0402 s`). The remapped
+  source distributions contain
+  exact zeros despite strictly positive saved source samples. In the atomic
+  solver, `fH2A` supplies molecular moments and the H:H2 elastic collision
+  frequency; `fSHA` supplies the atomic kinetic source.
+- Five representative saved F2A-F2C cases converge in 3-4 iterations and
+  16-21 reconstructions. Their maximum absolute PCHIP target residuals are
+  `2.22e-16` (density), `3.05e-12` (characteristic-scaled momentum), and
+  `6.23e-11` (kinetic energy); amplitude-independent shape L1 changes span
+  `1.07%-31.52%`. Focused verification:
+  `.\.venv\Scripts\python.exe -m pytest tests\test_distribution_compensation.py tests\test_f2c_remapping_resolution_assessment.py -q`
+  reports **26 passed**. An independent deterministic check of 100 positive
+  sampled profiles found no violation of the necessary bound.
+- The positivity bound is not sufficient to characterize all attainable
+  PCHIP moments. Sparse `fSH` response failures remain unresolved. The new
+  method has not been enabled in production Maxwellian construction or
+  remapping.
+
+### Task F2D2 atomic velocity-grid resolution
+
+- Added `scripts/f2d2_velocity_grid_resolution_assessment.py`, an offline
+  assessment using the unchanged `KineticMesh.create_vr_vx_mesh` constructor,
+  saved E2 atomic temperature profiles and frozen energy-bin configuration.
+  Reproduce with
+  `.\.venv\Scripts\python.exe scripts\f2d2_velocity_grid_resolution_assessment.py --output-dir Results\f2d2_velocity_grid_resolution_assessment_verified`.
+  It evaluates the saved `fH2 -> H` and `fSH -> H` projections for both
+  center/PCHIP kinetic source solutions and both center/PCHIP source-moment
+  targets, with unchanged CENTER and PCHIP compensation. No kinetic runs or
+  compensation/grid-generation changes were made. Results are retained under
+  `Results/f2d2_velocity_grid_resolution_assessment_verified/`.
+- The tested `nvr` values are `10, 12, 16, 20, 24, 28, 32, 40, 48, 64, 80,
+  96, 128`, with `nvx=2*nvr`. At `nvr=10`, generated velocity arrays match the
+  saved E2 H grid exactly. The physical near-zero radial center / axial
+  zero-crossing spacing tightens from `15.43 / 30.86 km/s` to `0.931 / 1.862
+  km/s` for C-Mod and from `14.47 / 28.95 km/s` to `0.896 / 1.792 km/s` for
+  MAST-U. The existing constructor's outer normalized axial face changes from
+  about `3.796` to `3.524` as `nvr` increases; this roughly 7% domain change is
+  retained and reported rather than rescaling constructor output.
+- All four H2 source/target combinations first converge to nonnegative PCHIP
+  distributions at tested `nvr=28` for C-Mod and `nvr=80` for MAST-U. The
+  corresponding unchanged CENTER outputs are also all nonnegative at those
+  resolutions. For `fSH`, all CENTER combinations are nonnegative by
+  `nvr=12`, while PCHIP first succeeds for all four at `nvr=16`. A successful
+  PCHIP solve has no negative samples; maximum absolute target residuals under
+  PCHIP integration are `4.44e-16` in density, `4.99e-12` in
+  characteristic-scaled axial momentum, and `8.91e-11` in kinetic energy.
+  Successful PCHIP solves take 4-12 iterations and 21-66 reconstructions
+  (`0.0236-0.900 s`); shape L1 changes reach `0.668`.
+- Bound exclusion accounts for 34 of 70 failed PCHIP cases; the other 36 are
+  singular-response solver failures. Passing the necessary bound is not
+  sufficient: C-Mod H2 cases remain singular through `nvr=24`, and MAST-U H2
+  cases through `nvr=64`. The `fSH` targets are not excluded by the bound, but
+  their baseline and `nvr=12` responses are singular before converging at
+  `nvr=16`.
+- CENTER does not remain nonnegative at all tested resolutions: 66 successful
+  CENTER outputs contain 190 negative samples in total, with negative
+  integrated sample content reaching 51.4% of target density. The assessment
+  captured 19 grouped SciPy PCHIP warnings (1,873 occurrences) about overflow
+  in slope arithmetic while evaluating cases that include these extreme
+  signed CENTER outputs. These diagnostics are retained in `warnings.csv`;
+  they were not suppressed or treated as compensation success.
+- Outputs include `grid_summary.csv`, `target_moments.csv`,
+  `moment_metrics.csv`, `solver_summary.csv`, `resolution_summary.csv`,
+  `failures.csv`, `warnings.csv`, `distributions.npz`, `metadata.json`, and
+  `report.md`. The runner refuses to overwrite an existing output directory.
+  Focused verification with
+  `.\.venv\Scripts\python.exe -m pytest tests\test_distribution_compensation.py tests\test_f2c_remapping_resolution_assessment.py tests\test_production_velocity_grid.py -q`
+  reports **27 passed**. The resolution thresholds are the lowest tested
+  values, not a proof of global minimum resolution; the existing constructor
+  also varies the outer face slightly with `nvr`.
+
+### Task F3 PCHIP Maxwellian activation
+
+- `create_shifted_maxwellian` now accepts the selected `distribution_integration`
+  method. All 13 production construction call sites forward their configured
+  method: five in `kinetic_h.py`, seven in `kinetic_h2.py`, and the molecular
+  wall construction in `kn1d.py`. PCHIP construction targets unit density,
+  physical axial momentum, and total kinetic energy; the historical CENTER
+  calculation remains unchanged.
+- The offline runner
+  `scripts/f3_pchip_maxwellian_activation_assessment.py` compares exact
+  sampled, CENTER-compensated, and PCHIP-compensated Maxwellians on the saved
+  Task D grids and grids from the unchanged `KineticMesh.create_vr_vx_mesh`
+  constructor (`nvr=10..128`). The C-Mod and MAST-U saved 13-node Task D grids
+  succeeded for all seven shifted/stationary cases. All constructor-grid cases
+  succeeded at `nvr=128`; the cold wall cases failed at lower tested
+  resolutions. Of 140 PCHIP attempts, 92 succeeded and 48 failures were
+  retained: 30 were below the necessary nonnegative-PCHIP second-moment
+  bound, while the rest were singular-response or stalled-line-search failures.
+- For successful PCHIP outputs, maximum PCHIP-integrated full-space residuals
+  were `4.44e-16` in density, `1.18e-11` in characteristic-scaled momentum,
+  and `8.82e-11` in total kinetic energy; successful distributions had no
+  negative samples. The amplitude-independent shape L1 change had median
+  `5.71e-4` and maximum `0.315`. Median construction time was `0.0407 s` for
+  PCHIP and `0.000766 s` for CENTER. Results include both integration methods,
+  full and positive/negative half-space density, particle flux, directional
+  temperatures, energy fluxes, shapes, timings, warnings, failures and sampled
+  distributions.
+- The three full-space constraints do not guarantee accurate half-space
+  quantities. At constructor `nvr=128`, PCHIP-integrated positive/negative
+  half-space values for PCHIP-compensated distributions still differed from
+  finite-domain analytical references by up to `47.7%` in density, `22.3%` in
+  particle flux, `47.1%` in parallel temperature, `14.2%` in perpendicular
+  temperature, and `18.1%` in total kinetic-energy flux. These are diagnostics,
+  not compensation targets; additional resolution analysis is needed before
+  treating cold-wall half-space quantities as accurate.
+- The constructor-grid runs recorded 6,285 SciPy `RuntimeWarning` occurrences
+  from PCHIP slope arithmetic (overflow in divide/add); successful outputs
+  remained finite, nonnegative, and within the moment residuals above. These
+  warnings are retained in the assessment rather than suppressed. PCHIP
+  activation does not add automatic grid refinement or a CENTER fallback:
+  insufficient grids can raise `PchipCompensationError`, so resolution remains
+  an operational limitation.
+- Focused verification:
+  `.\.venv\Scripts\python.exe -m pytest tests\test_distribution_compensation.py -q`
+  reports **28 passed**, including a direct equality check against the
+  historical CENTER compensation calculation. No kinetic simulations were
+  run. Reproduce the offline assessment with
+  `.\.venv\Scripts\python.exe scripts\f3_pchip_maxwellian_activation_assessment.py`.
+  Results are retained under
+  `Results/f3_pchip_maxwellian_activation_assessment/`; the earlier uniform
+  fixed-domain run is retained separately as
+  `Results/f3_pchip_maxwellian_uniform_grid_stress/`.
+
+### Task H PCHIP integration and performance audit
+
+- H1 forwards the selected integration method to H/H2 internal distribution
+  density and generation moments, final H/H2 physical moment compilation,
+  source density, half-space boundary diagnostics, and the H/H2 moment-cache
+  calculations. Collision-weighted RHS, collision-frequency, transfer and
+  wall-loss reductions remain direct CENTER sums. Atomic boundary normalization
+  remains CENTER-only. The default is still CENTER.
+- Focused verification command:
+  `..\\.venv\\Scripts\\python.exe -m pytest tests\\numerics\\test_distribution_integration.py tests\\numerics\\test_velocity_moments.py tests\\test_distribution_compensation.py tests\\numerics\\test_mesh_remapping.py -q`
+  reports **68 passed**. This includes independent analytical velocity-moment
+  tests, existing CENTER behavior, PCHIP integration/compensation tests, and a
+  new check that nonnegative moment-bound calls reuse cached grid data. No full
+  kinetic simulations were run, so coupled-solver convergence with internal
+  PCHIP moments was not evaluated.
+- The focused audit runner is
+  [`h_pchip_performance_audit.py`](../../scripts/h_pchip_performance_audit.py).
+  Its same synthetic workloads were run before and after the cache change; CSVs
+  and arrays are retained in the ignored directories
+  `Results/h_pchip_performance_audit_before/` and
+  `Results/h_pchip_performance_audit_after/`. The only numerical optimization
+  was to share cached `PCHIPGridData` with the nonnegative second-moment bound
+  calculation. Its warm call fell from repeated grid construction to about
+  0.007–0.023 ms (nvr 16–128); first-call setup remained about 0.24–2.55 ms.
+- For grouped PCHIP moments, before/after medians (ms, nvr 16/32/64/128) were
+  `2.02/2.87/9.46/47.03` and `2.89/1.97/8.83/45.02`, respectively. Timing
+  variability dominates small differences; no broad integration speedup is
+  claimed. PCHIP compensation retained 4 iterations and 21 reconstructions at
+  all audited resolutions; runtime changes were mixed (40.4/53.8/187 ms after,
+  versus 35.6/74.5/142 ms before). Two-plane PCHIP Maxwellian timing was
+  41.9/47.4/155 ms after versus 60.7/63.9/222 ms before; CENTER remained
+  approximately 0.7–2.4 ms. PCHIP remapping was 56.9/289.9/2814 ms after
+  versus 68.4/233.1/2969 ms before (nvr 16/32/64). These components include
+  compensation and, for remapping, raw projection; timing variation is not
+  attributed to the small cache change.
+- Post-change remapped distributions are bit-identical to baseline for all six
+  center/PCHIP cases (maximum absolute and relative difference zero). The
+  corrected remapping momentum residual uses a characteristic scale and is
+  about `3.6e-18` to `1.75e-18` after, rather than a misleading relative error
+  normalized by near-zero net axial flux. Density and energy residuals are
+  unchanged. The output arrays in the after directory are reproduced, not
+  frozen references.
+- Remaining limitations: full PCHIP coupled-solver execution was intentionally
+  not run; performance measurements are synthetic and noisy; no general
+  optimization was attempted. Existing coarse-grid compensation limitations
+  recorded under F2D/G remain unchanged.
+
+### Task I1 C-Mod full PCHIP kinetic verification (blocked at remap compensation)
+
+- Used the saved C-Mod production profiles and AMJUEL ionization / Janev
+  recombination setup. The comparison settings were H `mesh_size=40`, H2
+  `mesh_size=32`, H grid factor `0.15`, H2 grid factor `0.3`, and truncation
+  `1e-5`; both methods used identical settings and all existing collision
+  flags. The H grid factor was reduced after the first H=32/H2=32 CENTER run
+  stopped at the existing `x mesh spacing is too large` guard. No collision,
+  transport, compensation or normalization algorithms were otherwise changed.
+- The matching CENTER run completed in `763.46 s` solver time, 5 outer
+  iterations, final delta `2.3278e-6`. Saved grid dimensions were H `40 x 80`
+  over 551 spatial points and H2 `39 x 78` over 157 spatial points. Both
+  distributions were finite and had zero negative samples/negative integrated
+  particle content. The normal boundary warnings were the two existing
+  remapping extent warnings (`min(Vra)` and `max(Xa)`). Grids, distributions,
+  profiles, errors, boundary diagnostics, wall-balance history and audit counts
+  are retained under `Results/i1_cmod_full_pchip/center_h40/`.
+- The first PCHIP attempt exposed a genuine H1 wiring defect: selected
+  integration calls passed `method="pchip"` but not their velocity
+  differentials, causing `ValueError: PCHIP integration requires vdiff
+  velocity-cell boundaries` at H2 iteration density. Both kinetic classes now
+  retain their `VSpace_Differentials` instance and pass it to selected moment
+  calls. A focused production-result test was added; the distribution,
+  velocity-moment, compensation and remapping focused suite reports **69
+  passed**.
+- With that wiring defect fixed, PCHIP H2 construction completed its first
+  coupled pass (31 H2 shifted-Maxwellian calls) and the run reached the
+  production `fH2 -> fH2A` remapping compensation at
+  `KN1DPy/interp_fvrvxx.py:653`. On destination H grid `40 x 80`, the PCHIP
+  compensation response was singular (`condition=inf`). The saved projected
+  input was nonnegative (minimum zero, zero negative samples). The captured
+  target inputs were density `6.266972100539706e18`, axial moment
+  `2.708693049951547e17`, and half total-second-moment `1.8630360831944307e17`.
+  With the solver's required normalization, target mean velocity is
+  `0.0029334896141` and target second moment per density is `0.0002738788820`;
+  the grid lower-bound components are `0.0000564291966` (axial) and
+  `0.0001627320919` (radial), summing to `0.0002191612883`, below the target.
+  Thus the implemented global nonnegative-grid bound does not rule out the
+  target. Exact replay fails at iteration 3 after 21 PCHIP reconstructions.
+  Pre-compensation PCHIP moments and exact captured targets are in
+  `pchip_h40_capture/failed_pchip_compensation.npz`.
+- The remap uses the historical piecewise-constant raw velocity projection in
+  both CENTER and PCHIP modes. PCHIP currently changes moment integration and
+  compensation, not source reconstruction or the raw projection. PCHIP-based
+  source reconstruction and direct remapping are separate investigations to
+  complete before reconsidering compensation.
+- Replay diagnostics: the first two finite-difference Jacobians have condition
+  numbers about `13.11` and `34.58`, followed by `607.35`; the next energy
+  response column is exactly zero. Newton updates grow to approximately
+  `(-109.7,-852.9)`, `(-12.56,-1220)`, and `(-7.86,-42067)`. Sampled positive
+  support contracts from 627 values to as few as 28, with 51 SciPy slope
+  arithmetic overflow warnings. This is a degenerate solver trajectory, not
+  proof of target infeasibility under continuous PCHIP reconstruction.
+- The unreachable duplicate return was removed, and radial interior/outer
+  quadrature evaluations are reused when deriving the reference velocity and
+  integrating subsequent moments. Cached versus fresh results matched exactly
+  in the captured case. The focused integration, velocity-moment, compensation
+  and remapping suite passed: **69 tests**.
+- Deferred: atomic PCHIP boundary normalization; positivity safeguards; explicit
+  grid-adequacy checks; and performance optimization. Do not resume the coupled
+  PCHIP run until the captured compensation singularity is resolved and
+  independently verified.
+- At H `mesh_size=32` / actual destination grid `32 x 64`, PCHIP remapping
+  stopped earlier with a proved nonnegative-grid bound failure: target second
+  moment per density `0.0002740037` versus bound sum about `0.00035556`. At H
+  `mesh_size=40`, the failure changed to singular response. The nvr=32 failure
+  and matching runs remain under `Results/i1_cmod_full_pchip/`.
+- Boundary diagnostics were captured before the failure. CENTER requested and
+  used center normalization with factor `1.07598863579e19`; its center incoming
+  flux was `3.49321953697e21`, while the PCHIP reconstruction of that same
+  center-normalized boundary was `3.21962162729e21`. PCHIP requested/effectively
+  used PCHIP normalization with factor `1.13424247155e19`; its PCHIP incoming
+  flux was `3.49321953697e21` (prescribed `3.49321953697e21`), while center
+  integration of the PCHIP-normalized samples gave `3.80136645185e21`.
+- The H=40 PCHIP attempt stopped after `333.31 s` with overflow warnings in
+  SciPy's PCHIP slope construction; it did not produce final coupled profiles
+  or distributions. Runtime is not comparable to the completed CENTER run,
+  which completed the coupled solve. CENTER audit counted 420,672 center
+  compensation calls; PCHIP reconstruction counts at the failed remap were
+  unavailable because the nonlinear solver exited by exception. The failure
+  outputs, configuration, grids, H2 diagnostics, logs and audit records are
+  retained. No MAST-U run was started. I1 full production verification is
+  therefore **blocked**, not accepted; do not infer physical-profile or
+  convergence equivalence from these incomplete pairs.
+
+### Task G PCHIP remapping activation
+
+- `interp_fvrvxx` now accepts a trailing
+  `distribution_integration="center"|"pchip"` option, defaulting to CENTER for
+  positional/API compatibility. PCHIP mode calculates source density, axial
+  momentum, and total-energy targets with PCHIP, applies the shared
+  `compensate_distribution_pchip` solver on the destination grid, and uses
+  PCHIP for the final density check/rescale. CENTER retains its prior moment,
+  compensation, and density-rescale branches.
+- `kn1d` forwards the selected method at all three production transfers:
+  `fH -> fHM`, `fH2 -> fH2A`, and `fSH -> fSHA`. Discrete transport, collision
+  operators, internal kinetic moments, raw projection, velocity normalization,
+  and spatial interpolation were not changed.
+- Focused synthetic remapping tests verify CENTER default/equivalent output
+  and PCHIP conservation of density, axial momentum, and total kinetic energy
+  against source PCHIP moments on a refined fixed-domain grid. The focused
+  command
+  `.\.venv\Scripts\python.exe -m pytest tests\numerics\test_mesh_remapping.py tests\numerics\test_num009_density_rescaling.py tests\test_distribution_compensation.py -q`
+  reports **73 passed**.
+- `scripts/g_pchip_remapping_activation_assessment.py` applies both
+  integrations to saved C-Mod/MAST-U CENTER/PCHIP distributions for all three
+  transfers, using a representative overlapping spatial location. It saved
+  24 cases, source planes, raw projections and remapped distributions under
+  `Results/g_pchip_remapping_activation_assessment/`. Sixteen cases completed;
+  eight PCHIP cases failed explicitly on the unchanged production grids.
+  `H2 -> H` failed in all four saved cases because target second moments are
+  below the nonnegative PCHIP grid lower bound. `fSH -> H` failed in all four
+  because the nonlinear response was singular; these cases are solver failures,
+  not proven unattainable targets. `H -> H2` PCHIP cases completed with
+  density residuals at or below `2.7e-16`, momentum residuals at or below
+  `2.5e-15`, and energy residuals at or below `2.7e-15`. Their remapped
+  distributions retain negative samples from the signed inputs; no clipping or
+  fallback was added. CENTER and PCHIP remaps are therefore not yet
+  interchangeable on the current production grids, and users selecting PCHIP
+  may receive the explicit compensation failure for the H2/H or source paths.
+- Run the offline transfer assessment with
+  `.\.venv\Scripts\python.exe scripts\g_pchip_remapping_activation_assessment.py`.
+  It does not run kinetic simulations and refuses to overwrite an existing
+  output directory. Remap runtime, target residuals, minimum samples, negative
+  counts, shape change, errors, arrays, and metadata are retained in the output.

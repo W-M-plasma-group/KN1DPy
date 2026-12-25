@@ -21,6 +21,8 @@ SUPPORTED_MOMENTS = (
     "axial_energy_flux",
 )
 
+PCHIP_QUADRATURE_ORDER = 4
+
 
 def validate_distribution_integration_method(method):
     if method not in ("center", "pchip"):
@@ -191,13 +193,12 @@ def normalize_incoming_boundary(
     normalized_density = scale*density
     normalized_physical_flux = scale*physical_flux
     return normalized, scale, float(normalized_density), float(normalized_physical_flux)
-    return normalized, scale, float(normalized_density), float(normalized_physical_flux)
 
 
 class PCHIPGridData:
     """Immutable grid-dependent quadrature state for one velocity differential grid."""
 
-    def __init__(self, vr, vx, vdiff, quadrature_order):
+    def __init__(self, vr, vx, vdiff, quadrature_order=PCHIP_QUADRATURE_ORDER):
         self.vr = np.array(vr, dtype=float, copy=True)
         self.vx = np.array(vx, dtype=float, copy=True)
         self.quadrature_order = quadrature_order
@@ -262,10 +263,65 @@ class PCHIPGridData:
         return grid
 
 
+def _pchip_grid_signature(vr, vx, vdiff, quadrature_order):
+    return (
+        tuple(np.asarray(vr).tolist()),
+        tuple(np.asarray(vx).tolist()),
+        tuple(np.asarray(vdiff.vr_left_bound).tolist()),
+        tuple(np.asarray(vdiff.vr_right_bound).tolist()),
+        tuple(np.asarray(vdiff.vx_left_bound).tolist()),
+        tuple(np.asarray(vdiff.vx_right_bound).tolist()),
+        quadrature_order,
+    )
+
+
+def _get_pchip_grid_data(
+    vr, vx, vdiff, quadrature_order=PCHIP_QUADRATURE_ORDER
+):
+    signature = _pchip_grid_signature(vr, vx, vdiff, quadrature_order)
+    grid_data = getattr(vdiff, "_pchip_grid_data", None)
+    if grid_data is None or getattr(grid_data, "signature", None) != signature:
+        grid_data = PCHIPGridData(vr, vx, vdiff, quadrature_order)
+        grid_data.signature = signature
+        vdiff._pchip_grid_data = grid_data
+    return grid_data
+
+
+def pchip_nonnegative_second_moment_lower_bounds(vr, vx, vdiff, axial_mean):
+    """Return necessary axial and radial second-moment bounds for positive PCHIP.
+
+    The axial bound is the lower convex envelope of ``x**2`` at the exact
+    PCHIP axial quadrature nodes. The radial bound follows from the quadratic
+    origin reconstruction on ``[0, vr[0]]`` and the fact that all remaining
+    radial quadrature points have ``r >= vr[0]``. The bounds apply only to
+    nonnegative reconstructions.
+
+    Return ``None`` when the requested axial mean lies outside the quadrature
+    support.
+    """
+    if not np.isfinite(axial_mean):
+        raise ValueError("PCHIP axial mean must be finite")
+    grid = _get_pchip_grid_data(vr, vx, vdiff)
+    x_points = grid.x_grid(grid.xleft, grid.xright)[0]
+    if axial_mean < x_points[0] or axial_mean > x_points[-1]:
+        return None
+
+    axial_bound = float(np.interp(axial_mean, x_points, x_points**2))
+    radial_bound = float(vr[0] ** 2 / 3.0)
+    return axial_bound, radial_bound
+
+
 class PCHIPDistribution:
     """Accepted limited-face PCHIP reconstruction and moment integrator."""
 
-    def __init__(self, distribution, vr, vx, vdiff, quadrature_order=4):
+    def __init__(
+        self,
+        distribution,
+        vr,
+        vx,
+        vdiff,
+        quadrature_order=PCHIP_QUADRATURE_ORDER,
+    ):
         self.f = np.asarray(distribution)
         self.reconstruction_count = 1
         self.vr = np.asarray(vr)
@@ -277,20 +333,9 @@ class PCHIPDistribution:
         self.xleft = float(vdiff.vx_left_bound[0])
         self.xright = float(vdiff.vx_right_bound[-1])
 
-        signature = (
-            tuple(np.asarray(vr).tolist()),
-            tuple(np.asarray(vx).tolist()),
-            tuple(np.asarray(vdiff.vr_left_bound).tolist()),
-            tuple(np.asarray(vdiff.vr_right_bound).tolist()),
-            tuple(np.asarray(vdiff.vx_left_bound).tolist()),
-            tuple(np.asarray(vdiff.vx_right_bound).tolist()),
-            quadrature_order,
+        grid_data = _get_pchip_grid_data(
+            vr, vx, vdiff, quadrature_order
         )
-        grid_data = getattr(vdiff, "_pchip_grid_data", None)
-        if grid_data is None or getattr(grid_data, "signature", None) != signature:
-            grid_data = PCHIPGridData(vr, vx, vdiff, quadrature_order)
-            grid_data.signature = signature
-            vdiff._pchip_grid_data = grid_data
         self.grid_data = grid_data
         self.r1 = grid_data.r1
         self.rface = grid_data.rface
@@ -460,6 +505,8 @@ class PCHIPDistribution:
                 "axial_energy_flux",
             )))
         )
+        interior_values = None
+        outer_values = None
         if derive_reference:
             a, c = self.origin_coeff
             origin_density = float(np.sum(
@@ -474,10 +521,10 @@ class PCHIPDistribution:
             rr = self.grid_data.r_interior[:, None]
             wr = self.grid_data.r_interior_weights[:, None]
             wx = self.x_weights[None, :]
-            values = self.radial_spline(self.grid_data.r_interior)
+            interior_values = self.radial_spline(self.grid_data.r_interior)
             weight = 2*np.pi*rr*wr*wx
-            interior_density = float(np.sum(weight*values))
-            interior_flux = float(np.sum(weight*values*self.xx))
+            interior_density = float(np.sum(weight*interior_values))
+            interior_flux = float(np.sum(weight*interior_values*self.xx))
 
             ra = self.grid_data.r_outer[:, None]
             ra_w = self.grid_data.r_outer_weights[:, None]
@@ -528,7 +575,11 @@ class PCHIPDistribution:
         wr = self.grid_data.r_interior_weights
         rr_column = rr[:, None]
         wx = self.x_weights[None, :]
-        values = self.radial_spline(rr)
+        values = (
+            interior_values
+            if interior_values is not None
+            else self.radial_spline(rr)
+        )
         weight = 2*np.pi*rr_column*wr[:, None]*wx
 
         if "density" in requested:
@@ -543,7 +594,9 @@ class PCHIPDistribution:
         if "axial_second_centered" in requested:
             result["axial_second_centered"] += float(np.sum(weight*values*dx**2))
         if "total_random_energy" in requested:
-            result["total_random_energy"] += float(np.sum(weight*values*(rr_column**2+dx**2)))
+            result["total_random_energy"] += float(
+                np.sum(weight*values*(rr_column**2+dx**2))
+            )
         if "axial_energy_flux" in requested:
             result["axial_energy_flux"] += float(np.sum(weight*values*(rr_column**2+dx**2)*dx))
 
@@ -552,9 +605,9 @@ class PCHIPDistribution:
         ra = ra_nodes[:, None]
         outer_a, outer_b, outer_c = self.outer_coeff
         values = (
-            outer_a[None, :]
-            + ra*outer_b[None, :]
-            + ra**2*outer_c[None, :]
+            outer_values
+            if outer_values is not None
+            else outer_a[None, :] + ra*outer_b[None, :] + ra**2*outer_c[None, :]
         )
         weight = 2*np.pi*ra*ra_weights[:, None]*wx
 

@@ -2,10 +2,13 @@ from warnings import warn
 
 import numpy as np
 
-from .create_shifted_maxwellian import compensate_distribution
+from .create_shifted_maxwellian import (
+    compensate_distribution,
+    compensate_distribution_pchip,
+)
 from .distribution_integration import (
-    integrate_center_distribution,
     integrate_distribution_moments,
+    validate_distribution_integration_method,
 )
 from .kinetic_mesh import KineticMesh
 from .make_dvr_dvx import VSpace_Differentials
@@ -376,6 +379,89 @@ def _density_rescale_decision(f_slice, vdiff, target_density):
     return "rescale", scale
 
 
+def _pchip_density_rescale_decision(
+    f_slice, vdiff, vr, vx, target_density
+):
+    """Return a uniform scale based on PCHIP-integrated density."""
+    target = float(target_density)
+    values = np.asarray(f_slice, dtype=float)
+    weighted = values * vdiff.volume
+    if not np.all(np.isfinite(values)) or not np.all(np.isfinite(weighted)):
+        return "nonfinite", None
+    if not np.isfinite(target) or target < 0.0:
+        return "invalid_target", None
+
+    moments = integrate_distribution_moments(
+        values,
+        vr,
+        vx,
+        ("density",),
+        vdiff=vdiff,
+        method="pchip",
+    )
+    current = float(moments["density"])
+    absolute_sum = float(np.sum(np.abs(weighted), dtype=np.float64))
+    term_count = int(weighted.size + 4)
+    eps = np.finfo(np.float64).eps
+    gamma = term_count * eps / (1.0 - term_count * eps)
+
+    if not np.isfinite(current) or not np.isfinite(absolute_sum):
+        return "nonfinite", None
+    if np.any(values < 0.0) and abs(current) <= gamma * absolute_sum:
+        return "cancellation_unreliable", None
+
+    if target == 0.0:
+        if current == 0.0 and absolute_sum == 0.0:
+            return "already_satisfied", 1.0
+        if current < 0.0:
+            return "invalid_negative_current", None
+        if current > 0.0:
+            scale = 0.0
+        else:
+            return "cancellation_unreliable", None
+    else:
+        if current == 0.0:
+            if absolute_sum == 0.0:
+                return "zero_current", None
+            return "cancellation_unreliable", None
+        if current < 0.0:
+            return "invalid_negative_current", None
+        if abs(target - current) <= gamma * max(
+            abs(target), abs(current), absolute_sum
+        ):
+            return "already_satisfied", 1.0
+        scale = target / current
+
+    if not np.isfinite(scale) or scale < 0.0:
+        return "invalid_scale", None
+    scaled = values * scale
+    if not np.all(np.isfinite(scaled)):
+        return "overflow", None
+    if scale != 0.0 and np.any((values != 0.0) & (scaled == 0.0)):
+        return "underflow", None
+
+    scaled_density = integrate_distribution_moments(
+        scaled,
+        vr,
+        vx,
+        ("density",),
+        vdiff=vdiff,
+        method="pchip",
+    )["density"]
+    scaled_absolute_sum = float(
+        np.sum(np.abs(scaled * vdiff.volume), dtype=np.float64)
+    )
+    tolerance = gamma * max(
+        abs(target), abs(scaled_density), scaled_absolute_sum
+    )
+    if (
+        not np.isfinite(scaled_density)
+        or abs(scaled_density - target) > tolerance
+    ):
+        return "density_not_reliable", None
+    return "rescale", scale
+
+
 def _density_relative_error_bound(f_slice, vdiff):
     """Estimate accumulated relative error from the absolute weighted sum."""
     weighted = np.asarray(f_slice, dtype=float) * vdiff.volume
@@ -390,7 +476,8 @@ def _density_relative_error_bound(f_slice, vdiff):
 
 
 def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh,
-                  do_warn=None, debug=False, correct=1, coverage=False):
+                  do_warn=None, debug=False, correct=1, coverage=False,
+                  distribution_integration="center"):
     '''
     Interpolates distribution functions used by kinetic neutral procedures
 
@@ -415,6 +502,9 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh,
         coverage : bool
             If True, return (fb, coverage), preserving the public ndarray return
             for ordinary calls. Coverage is exact-face, pre-compensation data.
+        distribution_integration : {"center", "pchip"}
+            Select the moment integration and compensation method. Defaults to
+            the historical center-weighted remapping.
 
     Returns
     -------
@@ -425,6 +515,9 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh,
     '''
 
     prompt = 'INTERP_FVRVXX => '
+    distribution_integration = validate_distribution_integration_method(
+        distribution_integration
+    )
 
     v_scale = np.sqrt(mesh_b.Tnorm / mesh_a.Tnorm) # velocity ratio (scales velocities from mesh_a to mesh_b)
 
@@ -472,12 +565,21 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh,
         density_a = np.zeros(mesh_a.x.size)
 
         for k in range(mesh_a.x.size):
-            source_moments = integrate_distribution_moments(
-                fa[:,:,k], mesh_a.vr, mesh_a.vx,
-                ("density", "axial_flux", "total_random_energy"),
-                vdiff=vdiff_a,
-                reference_velocity=0.0,
-            )
+            if distribution_integration == "center":
+                source_moments = integrate_distribution_moments(
+                    fa[:,:,k], mesh_a.vr, mesh_a.vx,
+                    ("density", "axial_flux", "total_random_energy"),
+                    vdiff=vdiff_a,
+                    reference_velocity=0.0,
+                )
+            else:
+                source_moments = integrate_distribution_moments(
+                    fa[:,:,k], mesh_a.vr, mesh_a.vx,
+                    ("density", "axial_flux", "total_random_energy"),
+                    vdiff=vdiff_a,
+                    reference_velocity=0.0,
+                    method="pchip",
+                )
             density_a[k] = source_moments["density"]
             if density_a[k] > 0:
                 vx_moment_on_xa[k] = np.sqrt(mesh_a.Tnorm)*source_moments["axial_flux"] / density_a[k]
@@ -497,34 +599,68 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh,
             target_vx[k] = vx_moment_on_xa[kl] + interp_fraction*(vx_moment_on_xa[kr] - vx_moment_on_xa[kl])
             target_energy[k] = energy_moment_on_xa[kl] + interp_fraction*(energy_moment_on_xa[kr] - energy_moment_on_xa[kl])
 
-        #   Process each spatial location
+    if not correct:
+        density_a = np.zeros(mesh_a.x.size)
+        for k in range(mesh_a.x.size):
+            if distribution_integration == "center":
+                density_a[k] = integrate_distribution_moments(
+                    fa[:,:,k], mesh_a.vr, mesh_a.vx, ("density",),
+                    vdiff=vdiff_a,
+                )["density"]
+            else:
+                density_a[k] = integrate_distribution_moments(
+                    fa[:,:,k], mesh_a.vr, mesh_a.vx, ("density",),
+                    vdiff=vdiff_a,
+                    method="pchip",
+                )["density"]
+
+    tot_a = density_a
+    tot_b = np.zeros(mesh_b.x.size)
+    tot_b[x_bound.slice(0,1)] = interp_1d(
+        mesh_a.x,
+        tot_a,
+        mesh_b.x[x_bound.slice(0,1)],
+        fill_value="extrapolate",
+    )
+
+    if correct:
         for k in range(mesh_b.x.size):
             if target_energy[k] is None:
                 continue
 
-            #   Compute nb, Wxb, and Eb - these are the current moments of fb
-
-            nb = integrate_distribution_moments(
-                fb[:,:,k], mesh_b.vr, mesh_b.vx, ("density",),
-                vdiff=vdiff_b,
-            )["density"]
-            if nb <= 0:
-                continue
-
-            while True:
-
-                # --- Adjust fb for desired weights ---
-
-                fb[:,:,k], s = compensate_distribution(fb[:,:,k], vdiff_b, mesh_b.vr, mesh_b.vx, np.sqrt(mesh_b.Tnorm), target_vx[k], target_energy[k], nb=nb, assume_pos=False)
-                if s >= 1:
-                    break
-    else:
-        density_a = np.zeros(mesh_a.x.size)
-        for k in range(mesh_a.x.size):
-            density_a[k] = integrate_distribution_moments(
-                fa[:,:,k], mesh_a.vr, mesh_a.vx, ("density",),
-                vdiff=vdiff_a,
-            )["density"]
+            if distribution_integration == "center":
+                nb = integrate_distribution_moments(
+                    fb[:,:,k], mesh_b.vr, mesh_b.vx, ("density",),
+                    vdiff=vdiff_b,
+                )["density"]
+                if nb <= 0:
+                    continue
+                while True:
+                    fb[:, :, k], s = compensate_distribution(
+                        fb[:, :, k],
+                        vdiff_b,
+                        mesh_b.vr,
+                        mesh_b.vx,
+                        np.sqrt(mesh_b.Tnorm),
+                        target_vx[k],
+                        target_energy[k],
+                        nb=nb,
+                        assume_pos=False,
+                    )
+                    if s >= 1:
+                        break
+            else:
+                fb[:, :, k], _ = compensate_distribution_pchip(
+                    fb[:, :, k],
+                    vdiff_b,
+                    mesh_b.vr,
+                    mesh_b.vx,
+                    np.sqrt(mesh_b.Tnorm),
+                    1.0,
+                    tot_b[k],
+                    tot_b[k] * target_vx[k],
+                    0.5 * tot_b[k] * target_energy[k],
+                )
 
 
     # --- Test Boundaries ---
@@ -540,14 +676,20 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh,
 
     # --- Rescale ---
 
-    tot_a = density_a
-
-    tot_b = np.zeros(mesh_b.x.size)
-    tot_b[x_bound.slice(0,1)] = interp_1d(mesh_a.x, tot_a, mesh_b.x[x_bound.slice(0,1)], fill_value="extrapolate")
-
     if correct:
         for k in x_bound.range():
-            status, scale = _density_rescale_decision(fb[:, :, k], vdiff_b, tot_b[k])
+            if distribution_integration == "center":
+                status, scale = _density_rescale_decision(
+                    fb[:, :, k], vdiff_b, tot_b[k]
+                )
+            else:
+                status, scale = _pchip_density_rescale_decision(
+                    fb[:, :, k],
+                    vdiff_b,
+                    mesh_b.vr,
+                    mesh_b.vx,
+                    tot_b[k],
+                )
             if status == "already_satisfied":
                 continue
             if status == "rescale":
@@ -555,10 +697,26 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh,
                     print(prompt + 'Density renormalization factor =' + sval(scale))
                 fb[:, :, k] = fb[:, :, k] * scale
                 continue
-            weighted = fb[:, :, k] * vdiff_b.volume
-            current = float(np.sum(weighted, dtype=np.float64))
-            absolute = float(np.sum(np.abs(weighted), dtype=np.float64))
-            relative_bound = _density_relative_error_bound(fb[:, :, k], vdiff_b)
+            if distribution_integration == "center":
+                weighted = fb[:, :, k] * vdiff_b.volume
+                current = float(np.sum(weighted, dtype=np.float64))
+                absolute = float(np.sum(np.abs(weighted), dtype=np.float64))
+                relative_bound = _density_relative_error_bound(
+                    fb[:, :, k], vdiff_b
+                )
+            else:
+                current = float(
+                    integrate_distribution_moments(
+                        fb[:, :, k],
+                        mesh_b.vr,
+                        mesh_b.vx,
+                        ("density",),
+                        vdiff=vdiff_b,
+                        method="pchip",
+                    )["density"]
+                )
+                absolute = None
+                relative_bound = None
             raise DensityRescaleError(
                 status=status,
                 plane=k,

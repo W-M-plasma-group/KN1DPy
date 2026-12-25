@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from KN1DPy.common import constants as CONST
+from KN1DPy.distribution_integration import integrate_distribution_moments
 from KN1DPy.interp_fvrvxx import _raw_velocity_projection, interp_fvrvxx
 from KN1DPy.kinetic_h2 import KineticH2
 from KN1DPy.make_dvr_dvx import VSpace_Differentials
@@ -96,10 +97,12 @@ def _production_moments(mesh, distribution):
     solver.nvr = mesh.vr.size
     solver.nvx = mesh.vx.size
     solver.nx = mesh.x.size
+    solver.vdiff = differentials
     solver.dvr_vol = differentials.dvr_vol
     solver.dvx = differentials.dvx
     solver.vth = sqrt(2.0 * CONST.Q * mesh.Tnorm / CONST.H_MASS)
     solver.mu = 1
+    solver.distribution_integration = "center"
     solver.Internal = SimpleNamespace(sigv=np.zeros((mesh.x.size, 11)))
     solver.NuLoss = np.ones(mesh.x.size)
 
@@ -250,6 +253,86 @@ def test_normalization_remap_preserves_equivalent_physical_distribution():
     for name in ("density", "flux", "mean_velocity", "pressure_eV", "temperature"):
         np.testing.assert_allclose(
             moments_b[name], moments_a[name], rtol=512 * np.finfo(float).eps, atol=0.0
+        )
+    assert np.all(remapped >= 0.0)
+
+
+def test_default_and_explicit_center_remapping_are_identical():
+    x = np.array([0.0, 0.5, 1.0])
+    mesh, vth = _mesh(12, 2.5, 5.0e4, 6.0e4, x)
+    distribution = _physical_maxwellian(
+        mesh, vth, 1.0e18, 3.0, 0.15 * vth
+    )
+
+    default = interp_fvrvxx(distribution, mesh, mesh)
+    explicit_center = interp_fvrvxx(
+        distribution, mesh, mesh, distribution_integration="center"
+    )
+    np.testing.assert_array_equal(explicit_center, default)
+
+
+def test_pchip_remapping_conserves_pchip_source_moments():
+    x = np.array([0.0, 0.5, 1.0])
+    radial_limit = 5.0e4
+    axial_limit = 6.0e4
+    source_mesh, source_vth = _mesh(16, 2.0, radial_limit, axial_limit, x)
+    destination_mesh, _ = _mesh(
+        24, 2.0, radial_limit, axial_limit, x
+    )
+    distribution = _physical_maxwellian(
+        source_mesh,
+        source_vth,
+        1.0e18,
+        3.0,
+        0.2 * sqrt(2.0 * CONST.Q * 3.0 / (2.0 * CONST.H_MASS)),
+        amplitude=1.0 + 0.2 * x,
+    )
+
+    remapped = interp_fvrvxx(
+        distribution,
+        source_mesh,
+        destination_mesh,
+        distribution_integration="pchip",
+    )
+    source_differentials = VSpace_Differentials(
+        source_mesh.vr, source_mesh.vx
+    )
+    destination_differentials = VSpace_Differentials(
+        destination_mesh.vr, destination_mesh.vx
+    )
+    for plane in range(x.size):
+        source = integrate_distribution_moments(
+            distribution[:, :, plane],
+            source_mesh.vr,
+            source_mesh.vx,
+            ("density", "axial_flux", "total_random_energy"),
+            vdiff=source_differentials,
+            reference_velocity=0.0,
+            method="pchip",
+        )
+        destination = integrate_distribution_moments(
+            remapped[:, :, plane],
+            destination_mesh.vr,
+            destination_mesh.vx,
+            ("density", "axial_flux", "total_random_energy"),
+            vdiff=destination_differentials,
+            reference_velocity=0.0,
+            method="pchip",
+        )
+        np.testing.assert_allclose(
+            destination["density"], source["density"], rtol=2e-9, atol=0.0
+        )
+        np.testing.assert_allclose(
+            destination["axial_flux"] * sqrt(destination_mesh.Tnorm),
+            source["axial_flux"] * sqrt(source_mesh.Tnorm),
+            rtol=2e-9,
+            atol=0.0,
+        )
+        np.testing.assert_allclose(
+            destination["total_random_energy"] * destination_mesh.Tnorm,
+            source["total_random_energy"] * source_mesh.Tnorm,
+            rtol=2e-9,
+            atol=0.0,
         )
     assert np.all(remapped >= 0.0)
 

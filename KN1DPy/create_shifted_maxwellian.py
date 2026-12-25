@@ -1,10 +1,34 @@
+from dataclasses import dataclass
+
 import numpy as np
 
 from .common import constants as CONST
 from .distribution_integration import (
     integrate_distribution_moments,
+    pchip_nonnegative_second_moment_lower_bounds,
+    validate_distribution_integration_method,
 )
 from .make_dvr_dvx import VSpace_Differentials
+
+
+class PchipCompensationError(RuntimeError):
+    """Raised when PCHIP compensation cannot attain the requested moments."""
+
+    def __init__(self, message, *, iterations=None, pchip_reconstructions=None):
+        super().__init__(message)
+        self.iterations = iterations
+        self.pchip_reconstructions = pchip_reconstructions
+
+
+@dataclass(frozen=True)
+class PchipCompensationDiagnostics:
+    iterations: int
+    pchip_reconstructions: int
+    center_seed_scale: float
+    normalization_factor: float
+    normalized_velocity_residual: float
+    normalized_energy_residual: float
+    used_center_seed: bool
 
 
 def _positivity_scale(weighted_dist, correction):
@@ -222,9 +246,383 @@ def compensate_distribution(f_slice, vdiff, vr, vx, vth, target_vx, target_energ
     return f_slice, s
 
 
+def compensate_distribution_pchip(
+    f_slice,
+    vdiff,
+    vr,
+    vx,
+    vth,
+    mass,
+    target_density,
+    target_momentum,
+    target_kinetic_energy,
+    *,
+    max_iterations=30,
+    tolerance=1.0e-10,
+    finite_difference_step=1.0e-4,
+    use_center_seed=False,
+):
+    """Compensate a sampled distribution against PCHIP full-space moments.
+
+    The returned distribution has the requested physical density, axial
+    momentum, and total kinetic-energy density under PCHIP integration.
+    Subsequent exponential velocity-space tilts are solved using finite
+    differences of the nonlinear PCHIP moments. Positive uniform scaling sets
+    the final density without changing normalized moments. The optional
+    ``use_center_seed`` switch is retained for controlled comparison; it is
+    disabled by default because grid-refinement tests found no general benefit.
+
+    Returns ``(distribution, diagnostics)``. Failure to converge or a
+    singular nonlinear response raises :class:`PchipCompensationError`.
+    """
+    distribution = np.asarray(f_slice, dtype=float)
+    vr = np.asarray(vr, dtype=float)
+    vx = np.asarray(vx, dtype=float)
+    scalars = (
+        vth,
+        mass,
+        target_density,
+        target_momentum,
+        target_kinetic_energy,
+        tolerance,
+        finite_difference_step,
+    )
+    if distribution.shape != (vr.size, vx.size):
+        raise ValueError("Distribution shape must match the velocity grids")
+    if not np.all(np.isfinite(distribution)):
+        raise ValueError("Distribution samples must be finite")
+    if not np.all(np.isfinite(scalars)):
+        raise ValueError("Compensation inputs must be finite")
+    if vth <= 0.0 or mass <= 0.0:
+        raise ValueError("vth and mass must be positive")
+    if target_density < 0.0 or target_kinetic_energy < 0.0:
+        raise ValueError("Target density and kinetic energy must be nonnegative")
+    nonnegative_input = bool(np.all(distribution >= 0.0))
+    if max_iterations < 0 or tolerance <= 0.0 or finite_difference_step <= 0.0:
+        raise ValueError(
+            "Iteration limit must be nonnegative and solver tolerances positive"
+        )
+
+    if target_density == 0.0:
+        if target_momentum != 0.0 or target_kinetic_energy != 0.0:
+            raise ValueError("Zero target density requires zero momentum and energy")
+        return np.zeros_like(distribution), PchipCompensationDiagnostics(
+            iterations=0,
+            pchip_reconstructions=0,
+            center_seed_scale=1.0,
+            normalization_factor=0.0,
+            normalized_velocity_residual=0.0,
+            normalized_energy_residual=0.0,
+            used_center_seed=False,
+        )
+
+    bulk_velocity = target_momentum / target_density / mass
+    minimum_energy = 0.5 * target_momentum * bulk_velocity
+    if not np.isfinite(bulk_velocity) or not np.isfinite(minimum_energy):
+        raise ValueError("Derived bulk-flow energy is nonfinite")
+    energy_roundoff = 64.0 * np.finfo(float).eps * max(
+        target_kinetic_energy, minimum_energy, np.finfo(float).tiny
+    )
+    if (
+        nonnegative_input
+        and target_kinetic_energy + energy_roundoff < minimum_energy
+    ):
+        raise ValueError(
+            "Target kinetic energy is below the bulk-flow energy implied by "
+            "the target density and momentum"
+        )
+
+    target_velocity = target_momentum / (mass * target_density * vth)
+    target_second_moment = (
+        2.0 * target_kinetic_energy / (mass * target_density * vth**2)
+    )
+    if not np.isfinite(target_velocity) or not np.isfinite(target_second_moment):
+        raise ValueError("Derived target moments are nonfinite")
+    if nonnegative_input:
+        moment_bounds = pchip_nonnegative_second_moment_lower_bounds(
+            vr, vx, vdiff, target_velocity
+        )
+        if moment_bounds is None:
+            raise PchipCompensationError(
+                "Target axial mean is outside the nonnegative PCHIP "
+                "quadrature support",
+                iterations=0,
+                pchip_reconstructions=0,
+            )
+        axial_bound, radial_bound = moment_bounds
+        second_moment_bound = axial_bound + radial_bound
+        bound_roundoff = 64.0 * np.finfo(float).eps * max(
+            target_second_moment,
+            second_moment_bound,
+            np.finfo(float).tiny,
+        )
+        if target_second_moment + bound_roundoff < second_moment_bound:
+            raise PchipCompensationError(
+                "Target total second moment is below the nonnegative PCHIP "
+                "grid lower bound "
+                f"(target={target_second_moment:.17g}, "
+                f"axial_bound={axial_bound:.17g}, "
+                f"radial_bound={radial_bound:.17g})",
+                iterations=0,
+                pchip_reconstructions=0,
+            )
+
+    velocity_feature = np.broadcast_to(vx, distribution.shape)
+    energy_feature = np.asarray(vdiff.vmag_squared, dtype=float)
+
+    thermal_scale = np.sqrt(
+        max(target_second_moment - target_velocity**2, 0.0) / 3.0
+    )
+    velocity_scale = max(
+        abs(target_velocity), thermal_scale, np.finfo(float).tiny
+    )
+    energy_scale = max(
+        abs(target_second_moment), velocity_scale**2, np.finfo(float).tiny
+    )
+    reconstruction_count = 0
+
+    def evaluate_candidate(candidate):
+        nonlocal reconstruction_count
+        moments = integrate_distribution_moments(
+            candidate,
+            vr,
+            vx,
+            ("density", "axial_flux", "total_random_energy"),
+            vdiff=vdiff,
+            method="pchip",
+            reference_velocity=0.0,
+        )
+        reconstruction_count += 1
+        density = moments["density"]
+        if not np.isfinite(density) or density <= 0.0:
+            raise PchipCompensationError(
+                "PCHIP candidate has nonpositive or nonfinite density"
+            )
+        residual = np.array(
+            (
+                (moments["axial_flux"] / density - target_velocity)
+                / velocity_scale,
+                (
+                    moments["total_random_energy"] / density
+                    - target_second_moment
+                )
+                / energy_scale,
+            ),
+            dtype=float,
+        )
+        if not np.all(np.isfinite(residual)):
+            raise PchipCompensationError("PCHIP residual is nonfinite")
+        return moments, residual
+
+    original_moments, original_residual = evaluate_candidate(distribution)
+    original_density = original_moments["density"]
+    density_residual = original_density / target_density - 1.0
+    original_residual_norm = float(
+        np.linalg.norm(original_residual, ord=np.inf)
+    )
+    if max(abs(density_residual), original_residual_norm) <= tolerance:
+        return distribution.copy(), PchipCompensationDiagnostics(
+            iterations=0,
+            pchip_reconstructions=reconstruction_count,
+            center_seed_scale=1.0,
+            normalization_factor=1.0,
+            normalized_velocity_residual=float(original_residual[0]),
+            normalized_energy_residual=float(original_residual[1]),
+            used_center_seed=False,
+        )
+    if original_residual_norm <= tolerance:
+        normalization_factor = target_density / original_density
+        return distribution * normalization_factor, PchipCompensationDiagnostics(
+            iterations=0,
+            pchip_reconstructions=reconstruction_count,
+            center_seed_scale=1.0,
+            normalization_factor=float(normalization_factor),
+            normalized_velocity_residual=float(original_residual[0]),
+            normalized_energy_residual=float(original_residual[1]),
+            used_center_seed=False,
+        )
+
+    center_seed_scale = 1.0
+    if use_center_seed:
+        center_density = integrate_distribution_moments(
+            distribution,
+            vr,
+            vx,
+            ("density",),
+            vdiff=vdiff,
+        )["density"]
+        if not np.isfinite(center_density) or center_density <= 0.0:
+            raise ValueError("Input distribution must have positive center density")
+
+        density_scale = target_density / center_density
+        if not np.isfinite(density_scale):
+            raise ValueError("Input-to-target density scale is nonfinite")
+        center_normalized = distribution * density_scale
+        if not np.all(np.isfinite(center_normalized)):
+            raise ValueError("Density-normalized input contains nonfinite samples")
+        base_distribution, center_seed_scale = compensate_distribution(
+            center_normalized,
+            vdiff,
+            vr,
+            vx,
+            vth,
+            target_velocity * vth,
+            target_second_moment * vth**2,
+            nb=target_density,
+            assume_pos=False,
+        )
+        if nonnegative_input and np.any(base_distribution < 0.0):
+            delta = base_distribution - center_normalized
+            decreasing = delta < 0.0
+            if not np.any(decreasing):
+                raise PchipCompensationError(
+                    "Could not identify a positivity-preserving center seed"
+                )
+            if np.any(center_normalized[decreasing] == 0.0):
+                positivity_fraction = 0.0
+            else:
+                positivity_fraction = min(
+                    1.0,
+                    float(np.min(
+                        center_normalized[decreasing] / -delta[decreasing]
+                    )),
+                )
+            positivity_fraction *= 1.0 - 32.0 * np.finfo(float).eps
+            base_distribution = (
+                center_normalized + max(0.0, positivity_fraction) * delta
+            )
+        if nonnegative_input and np.any(base_distribution < 0.0):
+            raise PchipCompensationError("Center seed violated input positivity")
+        if not np.all(np.isfinite(base_distribution)):
+            raise PchipCompensationError("Center seed contains nonfinite samples")
+    else:
+        base_distribution = distribution.copy()
+
+    support = base_distribution != 0.0
+    if not np.any(support):
+        raise ValueError("Input distribution has no nonzero support")
+
+    def distribution_at(parameters):
+        log_weight = (
+            parameters[0] * velocity_feature[support]
+            + parameters[1] * energy_feature[support]
+        )
+        if not np.all(np.isfinite(log_weight)):
+            raise PchipCompensationError("Nonfinite PCHIP compensation step")
+        shift = float(np.max(log_weight))
+        candidate = np.zeros_like(base_distribution)
+        with np.errstate(under="ignore", over="raise", invalid="raise"):
+            candidate[support] = base_distribution[support] * np.exp(
+                log_weight - shift
+            )
+        return candidate
+
+    def evaluate(parameters):
+        candidate = distribution_at(parameters)
+        moments, residual = evaluate_candidate(candidate)
+        return candidate, moments, residual
+
+    parameters = np.zeros(2, dtype=float)
+    if use_center_seed:
+        current_distribution, current_moments, residual = evaluate(parameters)
+    else:
+        current_distribution = distribution.copy()
+        current_moments = original_moments
+        residual = original_residual
+    iterations = 0
+    while np.linalg.norm(residual, ord=np.inf) > tolerance:
+        if iterations >= max_iterations:
+            raise PchipCompensationError(
+                "PCHIP compensation did not converge within "
+                f"{max_iterations} iterations; normalized residual="
+                f"{residual.tolist()}",
+                iterations=iterations,
+                pchip_reconstructions=reconstruction_count,
+            )
+
+        jacobian = np.empty((2, 2), dtype=float)
+        for column in range(2):
+            offset = np.zeros(2, dtype=float)
+            offset[column] = finite_difference_step
+            _, _, residual_plus = evaluate(parameters + offset)
+            _, _, residual_minus = evaluate(parameters - offset)
+            jacobian[:, column] = (
+                residual_plus - residual_minus
+            ) / (2.0 * finite_difference_step)
+        condition = np.linalg.cond(jacobian)
+        if not np.isfinite(condition) or condition > 1.0e12:
+            raise PchipCompensationError(
+                f"PCHIP compensation response is singular (condition={condition})",
+                iterations=iterations,
+                pchip_reconstructions=reconstruction_count,
+            )
+        try:
+            update = np.linalg.solve(jacobian, -residual)
+        except np.linalg.LinAlgError as error:
+            raise PchipCompensationError(
+                "PCHIP compensation response is singular",
+                iterations=iterations,
+                pchip_reconstructions=reconstruction_count,
+            ) from error
+        if not np.all(np.isfinite(update)):
+            raise PchipCompensationError("PCHIP compensation step is nonfinite")
+
+        current_norm = float(np.linalg.norm(residual, ord=np.inf))
+        accepted = False
+        for backtrack in range(21):
+            fraction = 0.5**backtrack
+            trial_parameters = parameters + fraction * update
+            trial_distribution, trial_moments, trial_residual = evaluate(
+                trial_parameters
+            )
+            trial_norm = float(np.linalg.norm(trial_residual, ord=np.inf))
+            if trial_norm < current_norm:
+                parameters = trial_parameters
+                current_distribution = trial_distribution
+                current_moments = trial_moments
+                residual = trial_residual
+                accepted = True
+                iterations += 1
+                break
+        if not accepted:
+            raise PchipCompensationError(
+                "PCHIP compensation line search stalled; normalized residual="
+                f"{residual.tolist()}",
+                iterations=iterations,
+                pchip_reconstructions=reconstruction_count,
+            )
+
+    normalization_factor = target_density / current_moments["density"]
+    compensated = current_distribution * normalization_factor
+    if nonnegative_input and np.any(compensated < 0.0):
+        raise PchipCompensationError("PCHIP compensation violated input positivity")
+    if not np.all(np.isfinite(compensated)):
+        raise PchipCompensationError("Compensated distribution is nonfinite")
+
+    diagnostics = PchipCompensationDiagnostics(
+        iterations=iterations,
+        pchip_reconstructions=reconstruction_count,
+        center_seed_scale=float(center_seed_scale),
+        normalization_factor=float(normalization_factor),
+        normalized_velocity_residual=float(residual[0]),
+        normalized_energy_residual=float(residual[1]),
+        used_center_seed=bool(use_center_seed),
+    )
+    return compensated, diagnostics
+
+
 # NOTE Look at PlasmaPy, specifically plasmapy.formulary.distribution.Maxwellian_velocity_2D
 # NOTE Adjust Docstring for accuracy
-def create_shifted_maxwellian(vr,vx,Tmaxwell,vx_shift,mu,mol,Tnorm):
+def create_shifted_maxwellian(
+    vr,
+    vx,
+    Tmaxwell,
+    vx_shift,
+    mu,
+    mol,
+    Tnorm,
+    distribution_integration="center",
+):
     '''
     Creates a shifted maxwellian distrubution with a desired temperature and vx moment
 
@@ -244,6 +642,8 @@ def create_shifted_maxwellian(vr,vx,Tmaxwell,vx_shift,mu,mol,Tnorm):
             1=atom, 2=diatomic molecule
         Tnorm : ndarray
             Average Temperatures
+        distribution_integration : {"center", "pchip"}
+            Moment integration and compensation method
 
     Returns
     -------
@@ -269,6 +669,9 @@ def create_shifted_maxwellian(vr,vx,Tmaxwell,vx_shift,mu,mol,Tnorm):
         scheme is employed - similar to that used in Interp_fVrVxX. See compensate_distribution()
     '''
 
+    distribution_integration = validate_distribution_integration_method(
+        distribution_integration
+    )
     maxwell = np.zeros((vr.size, vx.size, vx_shift.size), float)
     vth = np.sqrt(2*CONST.Q*Tnorm / (mu*CONST.H_MASS)) #Thermal Velocity
 
@@ -284,15 +687,50 @@ def create_shifted_maxwellian(vr,vx,Tmaxwell,vx_shift,mu,mol,Tnorm):
         arg = np.where(np.logical_and((arg > -80), (arg < 0.0)), arg, -80)
         maxwell[:,:,k] = np.exp(arg)
 
-        variable = np.matmul(maxwell[:,:,k], vdiff.dvx)
-        maxwell[:,:,k] = maxwell[:,:,k] / np.nansum(vdiff.dvr_vol*variable)
+        if distribution_integration == "center":
+            variable = np.matmul(maxwell[:, :, k], vdiff.dvx)
+            maxwell[:, :, k] = maxwell[:, :, k] / np.nansum(
+                vdiff.dvr_vol * variable
+            )
 
-        # Target energy density
-        target_energy = (vx_shift[k]**2) + (3*CONST.Q*Tmaxwell[k] / (mol*mu*CONST.H_MASS))
-
-        maxwell[:,:,k], _ = compensate_distribution(maxwell[:,:,k], vdiff, vr, vx, vth, vx_shift[k], target_energy)
-        maxwell[:,:,k] /= integrate_distribution_moments(
-            maxwell[:,:,k], vr, vx, ("density",), vdiff=vdiff,
-        )["density"]
+            target_energy = (vx_shift[k] ** 2) + (
+                3
+                * CONST.Q
+                * Tmaxwell[k]
+                / (mol * mu * CONST.H_MASS)
+            )
+            maxwell[:, :, k], _ = compensate_distribution(
+                maxwell[:, :, k],
+                vdiff,
+                vr,
+                vx,
+                vth,
+                vx_shift[k],
+                target_energy,
+            )
+            maxwell[:, :, k] /= integrate_distribution_moments(
+                maxwell[:, :, k],
+                vr,
+                vx,
+                ("density",),
+                vdiff=vdiff,
+            )["density"]
+        else:
+            mass = mol * mu * CONST.H_MASS
+            target_kinetic_energy = (
+                0.5 * mass * vx_shift[k] ** 2
+                + 1.5 * CONST.Q * Tmaxwell[k]
+            )
+            maxwell[:, :, k], _ = compensate_distribution_pchip(
+                maxwell[:, :, k],
+                vdiff,
+                vr,
+                vx,
+                vth,
+                mass,
+                1.0,
+                mass * vx_shift[k],
+                target_kinetic_energy,
+            )
 
     return maxwell

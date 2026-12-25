@@ -278,9 +278,11 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
         distribution_integration : {"center", "pchip"}, optional
             Selects final H/H2 physical moments and, for H2, molecular boundary
             normalization when a compatible smooth parent is explicitly supplied.
-            Missing parents use center boundary normalization. Default is "center".
-            Discrete transport and coupled wall particle accounting, compensation,
-            remapping, internal kinetic moments, and collisions remain center-based.
+            It also selects compensation for Maxwellian construction and velocity
+            remapping. Missing parents use center boundary normalization.
+            Discrete transport, coupled wall particle accounting, internal
+            kinetic moments, and collisions remain center-based. Default is
+            "center".
 
     Returns
     -------
@@ -429,7 +431,16 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
     GammaxH2BC = 0.25*DensM*v0_bar
     Tmaxwell = np.array([CONST.TWALL])
     vx_shift = np.array([0.0])
-    Maxwell = create_shifted_maxwellian(kh2_mesh.vr, kh2_mesh.vx, Tmaxwell, vx_shift, mu, 2, kh2_mesh.Tnorm)
+    Maxwell = create_shifted_maxwellian(
+        kh2_mesh.vr,
+        kh2_mesh.vx,
+        Tmaxwell,
+        vx_shift,
+        mu,
+        2,
+        kh2_mesh.Tnorm,
+        distribution_integration=selected_integration,
+    )
     full_fh2BC = Maxwell[:,:,0].copy()
     fh2BC[:,ipM] = full_fh2BC[:,ipM]
 
@@ -556,7 +567,14 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
 
         # interpolate fH data onto H2 mesh: fH -> fHM
         do_warn = 5e-3
-        fHM = interp_fvrvxx(fH, kh_mesh, kh2_mesh, do_warn=do_warn, debug=interp_debug)
+        fHM = interp_fvrvxx(
+            fH,
+            kh_mesh,
+            kh2_mesh,
+            do_warn=do_warn,
+            debug=interp_debug,
+            distribution_integration=selected_integration,
+        )
 
 
         # --- Run kinetic_h2 ---
@@ -571,8 +589,22 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
 
         # Interpolate H2 data onto H mesh: fH2 -> fH2A, fSH -> fSHA, nHP -> nHPA, THP -> THPA
         do_warn = 5.0E-3
-        fH2A = interp_fvrvxx(fH2, kh2_mesh, kh_mesh, do_warn=do_warn, debug=interp_debug)
-        fSHA = interp_fvrvxx(kh2_results.fSH, kh2_mesh, kh_mesh, do_warn=do_warn, debug=interp_debug) #NOTE return value here not correct, see _Wxa calculation, set debug_flag
+        fH2A = interp_fvrvxx(
+            fH2,
+            kh2_mesh,
+            kh_mesh,
+            do_warn=do_warn,
+            debug=interp_debug,
+            distribution_integration=selected_integration,
+        )
+        fSHA = interp_fvrvxx(
+            kh2_results.fSH,
+            kh2_mesh,
+            kh_mesh,
+            do_warn=do_warn,
+            debug=interp_debug,
+            distribution_integration=selected_integration,
+        )
 
         nHPA = np.interp(kh_mesh.x, kh2_mesh.x, nHP, left=0, right=0)
         THPA = np.interp(kh_mesh.x, kh2_mesh.x, THP, left=0, right=0)

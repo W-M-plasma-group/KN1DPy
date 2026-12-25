@@ -473,6 +473,33 @@ def main():
             return output
 
     kn1d.KineticH, kn1d.KineticH2 = AuditedH, AuditedH2
+    original_pchip_compensation = interp.compensate_distribution_pchip
+
+    def capture_pchip_compensation_failure(*compensation_args, **compensation_kwargs):
+        try:
+            return original_pchip_compensation(
+                *compensation_args, **compensation_kwargs
+            )
+        except Exception as error:
+            if not (args.output / "failed_pchip_compensation.npz").exists():
+                np.savez_compressed(
+                    args.output / "failed_pchip_compensation.npz",
+                    distribution=compensation_args[0],
+                    vr=compensation_args[2],
+                    vx=compensation_args[3],
+                    vth=compensation_args[4],
+                    mass=compensation_args[5],
+                    target_density=compensation_args[6],
+                    target_momentum=compensation_args[7],
+                    target_kinetic_energy=compensation_args[8],
+                )
+                (args.output / "failed_pchip_compensation.txt").write_text(
+                    f"{type(error).__name__}: {error}\\n",
+                    encoding="utf-8",
+                )
+            raise
+
+    interp.compensate_distribution_pchip = capture_pchip_compensation_failure
     if not args.no_trace:
         for module, name in ((kn1d, "interp_fvrvxx"), (interp, "compensate_distribution"),
                              (shifted, "compensate_distribution")):

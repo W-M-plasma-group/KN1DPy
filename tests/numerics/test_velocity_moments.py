@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from KN1DPy.common import constants as CONST
+from KN1DPy.distribution_integration import integrate_distribution_moments
 from KN1DPy.kinetic_h2 import KineticH2
 from KN1DPy.make_dvr_dvx import VSpace_Differentials
 
@@ -72,7 +73,7 @@ def _finite_domain_reference(density, temperature_eV, drift, mass_kg, radial_lim
     }
 
 
-def _production_moments(vr, vx, distribution, mu, tnorm):
+def _production_moments(vr, vx, distribution, mu, tnorm, method="center"):
     differentials = VSpace_Differentials(vr, vx)
     solver = KineticH2.__new__(KineticH2)
     solver.mesh = SimpleNamespace(
@@ -84,10 +85,12 @@ def _production_moments(vr, vx, distribution, mu, tnorm):
     solver.nvr = vr.size
     solver.nvx = vx.size
     solver.nx = 1
+    solver.vdiff = differentials
     solver.dvr_vol = differentials.dvr_vol
     solver.dvx = differentials.dvx
     solver.vth = sqrt(2.0 * CONST.Q * tnorm / (mu * CONST.H_MASS))
     solver.mu = mu
+    solver.distribution_integration = method
     solver.Internal = SimpleNamespace(sigv=np.zeros((1, 11)))
     solver.NuLoss = np.ones(1)
 
@@ -99,6 +102,31 @@ def _production_moments(vr, vx, distribution, mu, tnorm):
         "pressure_eV": result[4][0],
         "temperature": result[5][0],
     }
+
+
+def test_production_iteration_moments_accept_pchip_velocity_grid_context():
+    vr, vx = _physical_grid(16, 6.0, -12.0, 12.0, 1.0)
+    distribution = np.exp(-vr[:, None] ** 2 - vx[None, :] ** 2)
+    mu = 2.0
+    tnorm = 1.0
+    actual = _production_moments(
+        vr, vx, distribution, mu, tnorm, method="pchip"
+    )
+    vdiff = VSpace_Differentials(vr, vx)
+    expected = integrate_distribution_moments(
+        distribution,
+        vr,
+        vx,
+        ("density", "axial_flux"),
+        vdiff=vdiff,
+        method="pchip",
+    )
+    vth = sqrt(2.0 * CONST.Q * tnorm / (mu * CONST.H_MASS))
+
+    np.testing.assert_allclose(actual["density"], expected["density"])
+    np.testing.assert_allclose(
+        actual["flux"], vth * expected["axial_flux"]
+    )
 
 
 def _assert_moments_close(actual, expected, rtol=1.5e-3, speed_scale=1.0, density_scale=1.0):

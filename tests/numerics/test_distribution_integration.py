@@ -513,6 +513,34 @@ def test_pchip_grid_cache_reuses_reference_rule(monkeypatch):
     second._prepare_x_grid(second.xleft, second.xright)
 
     assert call_count["count"] == 1
+
+
+def test_nonnegative_moment_bounds_reuse_pchip_grid_setup(monkeypatch):
+    vr = np.array([0.25, 1.0])
+    vx = np.array([-1.0, 0.0, 1.0])
+    vdiff = __import__(
+        "KN1DPy.make_dvr_dvx", fromlist=["VSpace_Differentials"]
+    ).VSpace_Differentials(vr, vx)
+    original_grid_data = distribution_integration.PCHIPGridData
+    call_count = {"count": 0}
+
+    def counted_grid_data(*args, **kwargs):
+        call_count["count"] += 1
+        return original_grid_data(*args, **kwargs)
+
+    monkeypatch.setattr(
+        distribution_integration, "PCHIPGridData", counted_grid_data
+    )
+
+    first = distribution_integration.pchip_nonnegative_second_moment_lower_bounds(
+        vr, vx, vdiff, axial_mean=0.0
+    )
+    second = distribution_integration.pchip_nonnegative_second_moment_lower_bounds(
+        vr, vx, vdiff, axial_mean=0.0
+    )
+
+    assert first == second
+    assert call_count["count"] == 1
     assert distribution_integration.gauss_legendre_cache_info() == (4,)
 
 
