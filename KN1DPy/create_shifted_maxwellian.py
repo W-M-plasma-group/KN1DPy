@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import warnings
 
 import numpy as np
 
@@ -14,10 +15,20 @@ from .make_dvr_dvx import VSpace_Differentials
 class PchipCompensationError(RuntimeError):
     """Raised when PCHIP compensation cannot attain the requested moments."""
 
-    def __init__(self, message, *, iterations=None, pchip_reconstructions=None):
+    def __init__(
+        self, message, *, iterations=None, pchip_reconstructions=None,
+        forward_jacobians=0, central_jacobians=0,
+        jacobian_residual_evaluations=0, line_search_evaluations=0,
+        jacobian_fallbacks=0,
+    ):
         super().__init__(message)
         self.iterations = iterations
         self.pchip_reconstructions = pchip_reconstructions
+        self.forward_jacobians = forward_jacobians
+        self.central_jacobians = central_jacobians
+        self.jacobian_residual_evaluations = jacobian_residual_evaluations
+        self.line_search_evaluations = line_search_evaluations
+        self.jacobian_fallbacks = jacobian_fallbacks
 
 
 @dataclass(frozen=True)
@@ -29,6 +40,94 @@ class PchipCompensationDiagnostics:
     normalized_velocity_residual: float
     normalized_energy_residual: float
     used_center_seed: bool
+    alpha: float = 0.0
+    beta: float = 0.0
+    forward_jacobians: int = 0
+    central_jacobians: int = 0
+    jacobian_residual_evaluations: int = 0
+    line_search_evaluations: int = 0
+    jacobian_fallbacks: int = 0
+
+
+class PchipMaxwellianCache:
+    """Simulation-owned cache of successful PCHIP Maxwellian solutions."""
+
+    def __init__(self):
+        self._solutions = {}
+        self._corrections = {}
+        self.cache_hits = 0
+        self.compensation_calls = 0
+        self.newton_iterations = 0
+        self.pchip_reconstructions = 0
+        self.forward_jacobians = 0
+        self.central_jacobians = 0
+        self.jacobian_residual_evaluations = 0
+        self.line_search_evaluations = 0
+        self.jacobian_fallbacks = 0
+
+    @staticmethod
+    def _array_key(values):
+        array = np.ascontiguousarray(values)
+        return array.shape, array.dtype.str, array.tobytes()
+
+    @classmethod
+    def grid_key(cls, vr, vx, vdiff):
+        return tuple(cls._array_key(values) for values in (
+            vr, vx, vdiff.vr_left_bound, vdiff.vr_right_bound,
+            vdiff.vx_left_bound, vdiff.vx_right_bound,
+        ))
+
+    def solution_key(self, temperature, drift, mu, mol, tnorm, grid_key):
+        return (float(temperature), float(drift), int(mu), int(mol), float(tnorm), grid_key)
+
+    def get_solution(self, key):
+        distribution = self._solutions.get(key)
+        if distribution is None:
+            return None
+        self.cache_hits += 1
+        return distribution.copy()
+
+    def store_solution(self, key, distribution):
+        self._solutions[key] = np.array(distribution, dtype=float, copy=True)
+
+    def correction_key(self, context, spatial_index, mu, mol, tnorm, grid_key):
+        return (context, int(spatial_index), int(mu), int(mol), float(tnorm), grid_key)
+
+    def get_correction(self, key):
+        return self._corrections.get(key)
+
+    def store_correction(self, key, alpha, beta):
+        self._corrections[key] = (float(alpha), float(beta))
+
+    def record_compensation(self, iterations, reconstructions, diagnostics=None):
+        self.compensation_calls += 1
+        self.newton_iterations += int(iterations or 0)
+        self.pchip_reconstructions += int(reconstructions or 0)
+        if diagnostics is not None:
+            self.forward_jacobians += int(diagnostics.forward_jacobians or 0)
+            self.central_jacobians += int(diagnostics.central_jacobians or 0)
+            self.jacobian_residual_evaluations += int(
+                diagnostics.jacobian_residual_evaluations or 0
+            )
+            self.line_search_evaluations += int(
+                diagnostics.line_search_evaluations or 0
+            )
+            self.jacobian_fallbacks += int(diagnostics.jacobian_fallbacks or 0)
+
+    def info(self):
+        return {
+            "cache_hits": self.cache_hits,
+            "compensation_calls": self.compensation_calls,
+            "newton_iterations": self.newton_iterations,
+            "pchip_reconstructions": self.pchip_reconstructions,
+            "forward_jacobians": self.forward_jacobians,
+            "central_jacobians": self.central_jacobians,
+            "jacobian_residual_evaluations": self.jacobian_residual_evaluations,
+            "line_search_evaluations": self.line_search_evaluations,
+            "jacobian_fallbacks": self.jacobian_fallbacks,
+            "stored_solutions": len(self._solutions),
+            "stored_corrections": len(self._corrections),
+        }
 
 
 def _positivity_scale(weighted_dist, correction):
@@ -261,6 +360,8 @@ def compensate_distribution_pchip(
     tolerance=1.0e-10,
     finite_difference_step=1.0e-4,
     use_center_seed=False,
+    maxwellian_parameters=None,
+    initial_maxwellian_correction=None,
 ):
     """Compensate a sampled distribution against PCHIP full-space moments.
 
@@ -271,6 +372,11 @@ def compensate_distribution_pchip(
     the final density without changing normalized moments. The optional
     ``use_center_seed`` switch is retained for controlled comparison; it is
     disabled by default because grid-refinement tests found no general benefit.
+    When ``maxwellian_parameters=(a, u)`` is supplied, trial distributions are
+    regenerated as floored analytical Maxwellians instead of tilting the sampled
+    input, which is needed to keep an artificial tail floor out of the shape fit.
+    ``initial_maxwellian_correction`` may supply a previous successful ``(alpha,
+    beta)`` correction for a changed target Maxwellian.
 
     Returns ``(distribution, diagnostics)``. Failure to converge or a
     singular nonlinear response raises :class:`PchipCompensationError`.
@@ -298,6 +404,29 @@ def compensate_distribution_pchip(
     if target_density < 0.0 or target_kinetic_energy < 0.0:
         raise ValueError("Target density and kinetic energy must be nonnegative")
     nonnegative_input = bool(np.all(distribution >= 0.0))
+    if maxwellian_parameters is not None:
+        if len(maxwellian_parameters) != 2:
+            raise ValueError("maxwellian_parameters must contain (a, u)")
+        maxwellian_a, maxwellian_u = map(float, maxwellian_parameters)
+        if (not np.isfinite(maxwellian_a) or maxwellian_a <= 0.0
+                or not np.isfinite(maxwellian_u)):
+            raise ValueError("Maxwellian parameters must be finite with a > 0")
+    else:
+        maxwellian_a = maxwellian_u = None
+    if initial_maxwellian_correction is not None:
+        if maxwellian_parameters is None or len(initial_maxwellian_correction) != 2:
+            raise ValueError(
+                "initial_maxwellian_correction requires maxwellian_parameters and (alpha, beta)"
+            )
+        initial_maxwellian_correction = tuple(
+            float(value) for value in initial_maxwellian_correction
+        )
+        if not np.all(np.isfinite(initial_maxwellian_correction)):
+            raise ValueError("Initial Maxwellian correction must be finite")
+        if maxwellian_a - initial_maxwellian_correction[1] <= 0.0:
+            raise PchipCompensationError(
+                "Initial Maxwellian correction is inadmissible because a_new <= 0"
+            )
     if max_iterations < 0 or tolerance <= 0.0 or finite_difference_step <= 0.0:
         raise ValueError(
             "Iteration limit must be nonnegative and solver tolerances positive"
@@ -414,34 +543,6 @@ def compensate_distribution_pchip(
             raise PchipCompensationError("PCHIP residual is nonfinite")
         return moments, residual
 
-    original_moments, original_residual = evaluate_candidate(distribution)
-    original_density = original_moments["density"]
-    density_residual = original_density / target_density - 1.0
-    original_residual_norm = float(
-        np.linalg.norm(original_residual, ord=np.inf)
-    )
-    if max(abs(density_residual), original_residual_norm) <= tolerance:
-        return distribution.copy(), PchipCompensationDiagnostics(
-            iterations=0,
-            pchip_reconstructions=reconstruction_count,
-            center_seed_scale=1.0,
-            normalization_factor=1.0,
-            normalized_velocity_residual=float(original_residual[0]),
-            normalized_energy_residual=float(original_residual[1]),
-            used_center_seed=False,
-        )
-    if original_residual_norm <= tolerance:
-        normalization_factor = target_density / original_density
-        return distribution * normalization_factor, PchipCompensationDiagnostics(
-            iterations=0,
-            pchip_reconstructions=reconstruction_count,
-            center_seed_scale=1.0,
-            normalization_factor=float(normalization_factor),
-            normalized_velocity_residual=float(original_residual[0]),
-            normalized_energy_residual=float(original_residual[1]),
-            used_center_seed=False,
-        )
-
     center_seed_scale = 1.0
     if use_center_seed:
         center_density = integrate_distribution_moments(
@@ -502,7 +603,23 @@ def compensate_distribution_pchip(
     if not np.any(support):
         raise ValueError("Input distribution has no nonzero support")
 
+    class _InadmissibleMaxwellianTrial(Exception):
+        pass
+
     def distribution_at(parameters):
+        if maxwellian_parameters is not None:
+            a_new = maxwellian_a - parameters[1]
+            if not np.isfinite(a_new) or a_new <= 0.0:
+                raise _InadmissibleMaxwellianTrial
+            u_new = (2.0 * maxwellian_a * maxwellian_u + parameters[0]) / (2.0 * a_new)
+            if not np.isfinite(u_new):
+                raise _InadmissibleMaxwellianTrial
+            arg = -a_new * (
+                vr[:, None] ** 2 + (vx[None, :] - u_new) ** 2
+            )
+            arg = np.where((arg > -80.0) & (arg < 0.0), arg, -80.0)
+            return np.exp(arg)
+
         log_weight = (
             parameters[0] * velocity_feature[support]
             + parameters[1] * energy_feature[support]
@@ -522,13 +639,174 @@ def compensate_distribution_pchip(
         moments, residual = evaluate_candidate(candidate)
         return candidate, moments, residual
 
-    parameters = np.zeros(2, dtype=float)
-    if use_center_seed:
-        current_distribution, current_moments, residual = evaluate(parameters)
+    solver_counts = {
+        "forward_jacobians": 0,
+        "central_jacobians": 0,
+        "jacobian_residual_evaluations": 0,
+        "line_search_evaluations": 0,
+        "jacobian_fallbacks": 0,
+    }
+
+    def solver_error(message, iterations):
+        return PchipCompensationError(
+            message,
+            iterations=iterations,
+            pchip_reconstructions=reconstruction_count,
+            **solver_counts,
+        )
+
+    def build_jacobian(parameters, residual, forward):
+        count_name = "forward_jacobians" if forward else "central_jacobians"
+        solver_counts[count_name] += 1
+        jacobian = np.empty((2, 2), dtype=float)
+        offset = np.zeros(2, dtype=float)
+        for column in range(2):
+            offset.fill(0.0)
+            offset[column] = finite_difference_step
+            try:
+                _, _, residual_plus = evaluate(parameters + offset)
+                solver_counts["jacobian_residual_evaluations"] += 1
+            except _InadmissibleMaxwellianTrial:
+                residual_plus = None
+            if forward:
+                if residual_plus is not None:
+                    jacobian[:, column] = (
+                        residual_plus - residual
+                    ) / finite_difference_step
+                    continue
+                try:
+                    _, _, residual_minus = evaluate(parameters - offset)
+                    solver_counts["jacobian_residual_evaluations"] += 1
+                except _InadmissibleMaxwellianTrial:
+                    raise solver_error(
+                        "PCHIP compensation has no admissible finite-difference trial",
+                        iterations,
+                    )
+                jacobian[:, column] = (residual - residual_minus) / finite_difference_step
+                continue
+
+            try:
+                _, _, residual_minus = evaluate(parameters - offset)
+                solver_counts["jacobian_residual_evaluations"] += 1
+            except _InadmissibleMaxwellianTrial:
+                residual_minus = None
+            if residual_plus is not None and residual_minus is not None:
+                jacobian[:, column] = (
+                    residual_plus - residual_minus
+                ) / (2.0 * finite_difference_step)
+            elif residual_plus is not None:
+                jacobian[:, column] = (
+                    residual_plus - residual
+                ) / finite_difference_step
+            elif residual_minus is not None:
+                jacobian[:, column] = (
+                    residual - residual_minus
+                ) / finite_difference_step
+            else:
+                raise solver_error(
+                    "PCHIP compensation has no admissible finite-difference trial",
+                    iterations,
+                )
+        return jacobian
+
+    def solve_update(jacobian):
+        try:
+            condition = np.linalg.cond(jacobian)
+        except np.linalg.LinAlgError:
+            return None
+        if not np.isfinite(condition) or condition > 1.0e12:
+            return None
+        try:
+            update = np.linalg.solve(jacobian, -residual)
+        except np.linalg.LinAlgError:
+            return None
+        return update if np.all(np.isfinite(update)) else None
+
+    def search_line(parameters, update, current_norm):
+        for backtrack in range(21):
+            fraction = 0.5**backtrack
+            trial_parameters = parameters + fraction * update
+            solver_counts["line_search_evaluations"] += 1
+            try:
+                trial_distribution, trial_moments, trial_residual = evaluate(
+                    trial_parameters
+                )
+            except _InadmissibleMaxwellianTrial:
+                continue
+            if np.linalg.norm(trial_residual, ord=np.inf) < current_norm:
+                return trial_parameters, trial_distribution, trial_moments, trial_residual
+        return None
+
+    if initial_maxwellian_correction is not None:
+        parameters = np.asarray(initial_maxwellian_correction, dtype=float)
+        try:
+            current_distribution, current_moments, residual = evaluate(parameters)
+        except _InadmissibleMaxwellianTrial as error:
+            raise PchipCompensationError(
+                "Initial Maxwellian correction is inadmissible",
+                iterations=0,
+                pchip_reconstructions=reconstruction_count,
+            ) from error
+        density_residual = current_moments["density"] / target_density - 1.0
+        residual_norm = float(np.linalg.norm(residual, ord=np.inf))
+        if max(abs(density_residual), residual_norm) <= tolerance:
+            return current_distribution, PchipCompensationDiagnostics(
+                iterations=0,
+                pchip_reconstructions=reconstruction_count,
+                center_seed_scale=1.0,
+                normalization_factor=1.0,
+                normalized_velocity_residual=float(residual[0]),
+                normalized_energy_residual=float(residual[1]),
+                used_center_seed=False,
+                alpha=float(parameters[0]),
+                beta=float(parameters[1]),
+            )
+        if residual_norm <= tolerance:
+            normalization_factor = target_density / current_moments["density"]
+            return current_distribution * normalization_factor, PchipCompensationDiagnostics(
+                iterations=0,
+                pchip_reconstructions=reconstruction_count,
+                center_seed_scale=1.0,
+                normalization_factor=float(normalization_factor),
+                normalized_velocity_residual=float(residual[0]),
+                normalized_energy_residual=float(residual[1]),
+                used_center_seed=False,
+                alpha=float(parameters[0]),
+                beta=float(parameters[1]),
+            )
     else:
-        current_distribution = distribution.copy()
-        current_moments = original_moments
-        residual = original_residual
+        original_moments, original_residual = evaluate_candidate(distribution)
+        original_density = original_moments["density"]
+        density_residual = original_density / target_density - 1.0
+        residual_norm = float(np.linalg.norm(original_residual, ord=np.inf))
+        if max(abs(density_residual), residual_norm) <= tolerance:
+            return distribution.copy(), PchipCompensationDiagnostics(
+                iterations=0,
+                pchip_reconstructions=reconstruction_count,
+                center_seed_scale=1.0,
+                normalization_factor=1.0,
+                normalized_velocity_residual=float(original_residual[0]),
+                normalized_energy_residual=float(original_residual[1]),
+                used_center_seed=False,
+            )
+        if residual_norm <= tolerance:
+            normalization_factor = target_density / original_density
+            return distribution * normalization_factor, PchipCompensationDiagnostics(
+                iterations=0,
+                pchip_reconstructions=reconstruction_count,
+                center_seed_scale=1.0,
+                normalization_factor=float(normalization_factor),
+                normalized_velocity_residual=float(original_residual[0]),
+                normalized_energy_residual=float(original_residual[1]),
+                used_center_seed=False,
+            )
+        parameters = np.zeros(2, dtype=float)
+        if use_center_seed:
+            current_distribution, current_moments, residual = evaluate(parameters)
+        else:
+            current_distribution = distribution.copy()
+            current_moments = original_moments
+            residual = original_residual
     iterations = 0
     while np.linalg.norm(residual, ord=np.inf) > tolerance:
         if iterations >= max_iterations:
@@ -540,57 +818,38 @@ def compensate_distribution_pchip(
                 pchip_reconstructions=reconstruction_count,
             )
 
-        jacobian = np.empty((2, 2), dtype=float)
-        for column in range(2):
-            offset = np.zeros(2, dtype=float)
-            offset[column] = finite_difference_step
-            _, _, residual_plus = evaluate(parameters + offset)
-            _, _, residual_minus = evaluate(parameters - offset)
-            jacobian[:, column] = (
-                residual_plus - residual_minus
-            ) / (2.0 * finite_difference_step)
-        condition = np.linalg.cond(jacobian)
-        if not np.isfinite(condition) or condition > 1.0e12:
-            raise PchipCompensationError(
-                f"PCHIP compensation response is singular (condition={condition})",
-                iterations=iterations,
-                pchip_reconstructions=reconstruction_count,
+        forward = maxwellian_parameters is not None
+        jacobian = build_jacobian(parameters, residual, forward)
+        update = solve_update(jacobian)
+        central_fallback_used = False
+        if update is None and forward:
+            solver_counts["jacobian_fallbacks"] += 1
+            jacobian = build_jacobian(parameters, residual, forward=False)
+            update = solve_update(jacobian)
+            central_fallback_used = True
+        if update is None:
+            raise solver_error(
+                "PCHIP compensation response is singular or nonfinite",
+                iterations,
             )
-        try:
-            update = np.linalg.solve(jacobian, -residual)
-        except np.linalg.LinAlgError as error:
-            raise PchipCompensationError(
-                "PCHIP compensation response is singular",
-                iterations=iterations,
-                pchip_reconstructions=reconstruction_count,
-            ) from error
-        if not np.all(np.isfinite(update)):
-            raise PchipCompensationError("PCHIP compensation step is nonfinite")
 
         current_norm = float(np.linalg.norm(residual, ord=np.inf))
-        accepted = False
-        for backtrack in range(21):
-            fraction = 0.5**backtrack
-            trial_parameters = parameters + fraction * update
-            trial_distribution, trial_moments, trial_residual = evaluate(
-                trial_parameters
-            )
-            trial_norm = float(np.linalg.norm(trial_residual, ord=np.inf))
-            if trial_norm < current_norm:
-                parameters = trial_parameters
-                current_distribution = trial_distribution
-                current_moments = trial_moments
-                residual = trial_residual
-                accepted = True
-                iterations += 1
-                break
-        if not accepted:
-            raise PchipCompensationError(
+        accepted = search_line(parameters, update, current_norm)
+        if accepted is None and forward and not central_fallback_used:
+            solver_counts["jacobian_fallbacks"] += 1
+            jacobian = build_jacobian(parameters, residual, forward=False)
+            update = solve_update(jacobian)
+            central_fallback_used = True
+            if update is not None:
+                accepted = search_line(parameters, update, current_norm)
+        if accepted is None:
+            raise solver_error(
                 "PCHIP compensation line search stalled; normalized residual="
                 f"{residual.tolist()}",
-                iterations=iterations,
-                pchip_reconstructions=reconstruction_count,
+                iterations,
             )
+        parameters, current_distribution, current_moments, residual = accepted
+        iterations += 1
 
     normalization_factor = target_density / current_moments["density"]
     compensated = current_distribution * normalization_factor
@@ -607,6 +866,9 @@ def compensate_distribution_pchip(
         normalized_velocity_residual=float(residual[0]),
         normalized_energy_residual=float(residual[1]),
         used_center_seed=bool(use_center_seed),
+        alpha=float(parameters[0]),
+        beta=float(parameters[1]),
+        **solver_counts,
     )
     return compensated, diagnostics
 
@@ -622,6 +884,10 @@ def create_shifted_maxwellian(
     mol,
     Tnorm,
     distribution_integration="center",
+    vdiff=None,
+    compensation_cache=None,
+    compensation_context=None,
+    cache_solution=True,
 ):
     '''
     Creates a shifted maxwellian distrubution with a desired temperature and vx moment
@@ -644,6 +910,8 @@ def create_shifted_maxwellian(
             Average Temperatures
         distribution_integration : {"center", "pchip"}
             Moment integration and compensation method
+        vdiff : VSpace_Differentials, optional
+            Precomputed differentials for the unchanged velocity grid.
 
     Returns
     -------
@@ -675,13 +943,57 @@ def create_shifted_maxwellian(
     maxwell = np.zeros((vr.size, vx.size, vx_shift.size), float)
     vth = np.sqrt(2*CONST.Q*Tnorm / (mu*CONST.H_MASS)) #Thermal Velocity
 
-    #--- Generate Velocity Differentials ---
-    vdiff = VSpace_Differentials(vr, vx)
+    # Reuse fixed velocity-grid differentials when the caller already owns them.
+    if vdiff is None:
+        vdiff = VSpace_Differentials(vr, vx)
 
     target_energy = np.zeros(vx_shift.size)
+    temperature_limit = None
+    grid_key = None
+    if distribution_integration == "pchip":
+        if compensation_cache is None:
+            compensation_cache = PchipMaxwellianCache()
+        grid_key = PchipMaxwellianCache.grid_key(vr, vx, vdiff)
+        radial_max = float(vdiff.vr_right_bound[-1])
+        axial_max = max(
+            abs(float(vdiff.vx_left_bound[0])),
+            abs(float(vdiff.vx_right_bound[-1])),
+        )
+        temperature_limit = float(
+            (2.0 * mol * Tnorm / 3.0)
+            * (radial_max**2 / 2.0 + axial_max**2 / 3.0)
+        )
+
     for k in range(vx_shift.size):
         if Tmaxwell[k] <= 0:
             continue
+        if distribution_integration == "pchip" and Tmaxwell[k] >= temperature_limit:
+            warnings.warn(
+                "Skipping PCHIP Maxwellian at spatial index "
+                f"{k}: target temperature={Tmaxwell[k]:.17g} eV, "
+                f"drift velocity={vx_shift[k]:.17g} m/s, "
+                f"finite-domain temperature limit={temperature_limit:.17g} eV",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            continue
+        solution_key = None
+        correction_key = None
+        if distribution_integration == "pchip":
+            solution_key = compensation_cache.solution_key(
+                Tmaxwell[k], vx_shift[k], mu, mol, Tnorm, grid_key
+            )
+            cached = (
+                compensation_cache.get_solution(solution_key)
+                if cache_solution else None
+            )
+            if cached is not None:
+                maxwell[:, :, k] = cached
+                continue
+            if compensation_context is not None:
+                correction_key = compensation_cache.correction_key(
+                    compensation_context, k, mu, mol, Tnorm, grid_key
+                )
 
         arg = -((vr[:, np.newaxis]**2 + (vx - (vx_shift[k] / vth))**2)*mol*Tnorm) / Tmaxwell[k]
         arg = np.where(np.logical_and((arg > -80), (arg < 0.0)), arg, -80)
@@ -721,16 +1033,58 @@ def create_shifted_maxwellian(
                 0.5 * mass * vx_shift[k] ** 2
                 + 1.5 * CONST.Q * Tmaxwell[k]
             )
-            maxwell[:, :, k], _ = compensate_distribution_pchip(
-                maxwell[:, :, k],
-                vdiff,
-                vr,
-                vx,
-                vth,
-                mass,
-                1.0,
-                mass * vx_shift[k],
-                target_kinetic_energy,
+            maxwellian_parameters = (
+                mol * Tnorm / Tmaxwell[k],
+                vx_shift[k] / vth,
             )
+            warm_correction = (
+                compensation_cache.get_correction(correction_key)
+                if correction_key is not None else None
+            )
+            if (warm_correction is not None
+                    and maxwellian_parameters[0] - warm_correction[1] <= 0.0):
+                warm_correction = None
+            try:
+                compensated, diagnostics = compensate_distribution_pchip(
+                    maxwell[:, :, k],
+                    vdiff,
+                    vr,
+                    vx,
+                    vth,
+                    mass,
+                    1.0,
+                    mass * vx_shift[k],
+                    target_kinetic_energy,
+                    maxwellian_parameters=maxwellian_parameters,
+                    initial_maxwellian_correction=warm_correction,
+                )
+            except PchipCompensationError as error:
+                if warm_correction is None:
+                    raise
+                compensation_cache.record_compensation(
+                    error.iterations, error.pchip_reconstructions, error
+                )
+                compensated, diagnostics = compensate_distribution_pchip(
+                    maxwell[:, :, k],
+                    vdiff,
+                    vr,
+                    vx,
+                    vth,
+                    mass,
+                    1.0,
+                    mass * vx_shift[k],
+                    target_kinetic_energy,
+                    maxwellian_parameters=maxwellian_parameters,
+                )
+            compensation_cache.record_compensation(
+                diagnostics.iterations, diagnostics.pchip_reconstructions, diagnostics
+            )
+            maxwell[:, :, k] = compensated
+            if cache_solution:
+                compensation_cache.store_solution(solution_key, compensated)
+            if correction_key is not None:
+                compensation_cache.store_correction(
+                    correction_key, diagnostics.alpha, diagnostics.beta
+                )
 
     return maxwell

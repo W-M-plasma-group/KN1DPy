@@ -152,7 +152,7 @@ def test_zero_axial_center_is_valid_velocity_geometry():
     ],
 )
 def test_invalid_velocity_geometry_is_rejected(vr, vx):
-    """Rejection of malformed geometry is proposed, not currently documented."""
+    """Malformed velocity grids are rejected before differential construction."""
     with pytest.raises(ValueError):
         VSpace_Differentials(vr, vx)
 
@@ -167,9 +167,9 @@ def test_invalid_velocity_geometry_is_rejected(vr, vx):
         pytest.param(UNIFORM_VR, np.array([-1.5, -0.5]), id="no-positive-axial-centers"),
     ],
 )
-def test_grids_unsupported_by_current_indexing_raise(vr, vx):
-    """Characterize unsupported inputs without prescribing a ValueError contract."""
-    with pytest.raises((IndexError, ValueError)):
+def test_unsupported_velocity_grids_raise_value_error(vr, vx):
+    """Velocity grids missing required nodes are rejected descriptively."""
+    with pytest.raises(ValueError):
         VSpace_Differentials(vr, vx)
 
 
@@ -180,7 +180,7 @@ def test_grids_unsupported_by_current_indexing_raise(vr, vx):
         pytest.param(UNIFORM_VR, UNIFORM_VX.reshape(1, 4), id="two-dimensional-axial-array"),
     ],
 )
-def test_non_1d_inputs_require_explicit_validation(vr, vx):
-    """One-dimensional input validation is a proposed, undocumented contract."""
+def test_non_1d_inputs_are_rejected(vr, vx):
+    """Velocity grids must be one-dimensional arrays."""
     with pytest.raises(ValueError, match="one-dimensional"):
         VSpace_Differentials(vr, vx)

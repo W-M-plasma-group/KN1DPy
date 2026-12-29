@@ -1,5 +1,5 @@
 [numerical]
-distribution_integration = "center"
+distribution_integration = "pchip"
 
 [kinetic_h]
 mesh_size = 10

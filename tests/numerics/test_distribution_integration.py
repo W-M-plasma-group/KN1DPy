@@ -4,7 +4,10 @@ import KN1DPy.distribution_integration as distribution_integration
 
 from KN1DPy.distribution_integration import (
     integrate_center_distribution,
+    _HybridAxialSpline,
     integrate_distribution_moments,
+    integrate_half_space_flux,
+    remap_distribution_pchip,
     validate_distribution_integration_method,
 )
 
@@ -483,6 +486,103 @@ def test_spatial_slice_layout_matches_3d_original_expression():
         )
 
 
+def test_pchip_evaluate_matches_scalar_reconstruction_on_nonuniform_grid():
+    vr = np.array([0.2, 0.55, 1.4, 2.1])
+    vx = np.array([-2.0, -0.8, 0.1, 1.7])
+    module = __import__("KN1DPy.make_dvr_dvx", fromlist=["VSpace_Differentials"])
+    vdiff = module.VSpace_Differentials(vr, vx)
+    distribution = np.exp(-vr[:, None]**2 - vx[None, :]**2)
+    backend = distribution_integration.PCHIPDistribution(distribution, vr, vx, vdiff)
+
+    radial = np.array([0.0, vr[0], 0.37, vr[-1], backend.rface])
+    axial = np.array([backend.xleft, vx[0], -0.35, vx[-1], backend.xright])
+    actual = backend.evaluate(radial, axial)
+    expected = np.array([
+        backend.reconstruct(float(r), float(x)) for r, x in zip(radial, axial)
+    ])
+    np.testing.assert_allclose(actual, expected, rtol=2e-13, atol=2e-14)
+
+    radial_nodes, axial_nodes = np.meshgrid(vr, vx, indexing="ij")
+    np.testing.assert_allclose(
+        backend.evaluate(radial_nodes, axial_nodes), distribution, rtol=2e-13, atol=2e-14
+    )
+    assert backend.evaluate(0.3, 0.2).shape == ()
+
+
+def test_direct_pchip_remap_identity_and_temperature_normalization():
+    from KN1DPy.make_dvr_dvx import VSpace_Differentials
+
+    vr = np.array([0.2, 0.6, 1.25, 2.0])
+    vx = np.array([-2.0, -0.7, 0.15, 1.6])
+    f = np.exp(-vr[:, None]**2 - vx[None, :]**2)
+    vdiff = VSpace_Differentials(vr, vx)
+    identity = remap_distribution_pchip(f, vr, vx, vdiff, vr, vx, 3.0, 3.0)
+    np.testing.assert_allclose(identity, f, rtol=2e-13, atol=2e-14)
+
+    vr = np.linspace(0.08, 4.8, 45)
+    vx = np.linspace(-5.0, 5.0, 81)
+    f = np.exp(-vr[:, None]**2 - vx[None, :]**2)
+    vdiff = VSpace_Differentials(vr, vx)
+    s = np.sqrt(5.0 / 2.0)
+    dst_r = np.linspace(0.1, 2.7, 24)
+    dst_x = np.linspace(-2.7, 2.7, 27)
+    remapped = remap_distribution_pchip(
+        f, vr, vx, vdiff, dst_r, dst_x, 2.0, 5.0
+    )
+    expected = s**3 * np.exp(-(s*dst_r[:, None])**2 - (s*dst_x[None, :])**2)
+    np.testing.assert_allclose(remapped, expected, rtol=0.012, atol=2.1e-3)
+
+
+def test_direct_pchip_remap_matches_shifted_and_smooth_analytic_shapes():
+    from KN1DPy.make_dvr_dvx import VSpace_Differentials
+
+    vr = np.linspace(0.05, 4.5, 43)
+    vx = np.linspace(-5.0, 5.0, 87)
+    dst_r = np.linspace(0.12, 2.5, 19)
+    dst_x = np.linspace(-2.4, 2.8, 23)
+    rr, xx = np.meshgrid(dst_r, dst_x, indexing="ij")
+    scale = np.sqrt(1.7 / 0.8)
+    vdiff = VSpace_Differentials(vr, vx)
+
+    shifted = np.exp(-vr[:, None]**2 - (vx[None, :] - 0.65)**2)
+    shifted_remap = remap_distribution_pchip(
+        shifted, vr, vx, vdiff, dst_r, dst_x, 0.8, 1.7
+    )
+    shifted_exact = scale**3 * np.exp(
+        -(scale*rr)**2 - (scale*xx - 0.65)**2
+    )
+    np.testing.assert_allclose(shifted_remap, shifted_exact, rtol=0.025, atol=2e-3)
+
+    non_maxwellian = (
+        np.exp(-0.45*vr[:, None]**2 - 0.28*(vx[None, :] - 0.2)**2)
+        * (1.0 + 0.15*np.sin(0.8*vx[None, :]))
+    )
+    remapped = remap_distribution_pchip(
+        non_maxwellian, vr, vx, vdiff, dst_r, dst_x, 0.8, 1.7
+    )
+    exact = scale**3 * np.exp(
+        -0.45*(scale*rr)**2 - 0.28*(scale*xx - 0.2)**2
+    ) * (1.0 + 0.15*np.sin(0.8*scale*xx))
+    np.testing.assert_allclose(remapped, exact, rtol=0.035, atol=3e-3)
+
+
+def test_direct_pchip_remap_uses_s_cubed_and_zeros_outside_source_faces():
+    from KN1DPy.make_dvr_dvx import VSpace_Differentials
+
+    vr = np.array([0.25, 0.75, 1.5])
+    vx = np.array([-1.0, 0.0, 1.0])
+    f = np.full((vr.size, vx.size), 2.0)
+    vdiff = VSpace_Differentials(vr, vx)
+    result = remap_distribution_pchip(
+        f, vr, vx, vdiff,
+        np.array([0.0, 0.4, 2.0]), np.array([-2.0, 0.0, 2.0]), 4.0, 9.0,
+    )
+    np.testing.assert_allclose(result[1, 1], 2.0 * 1.5**3)
+    assert result[2, 1] == 0.0
+    assert result[1, 0] == 0.0
+    assert result[1, 2] == 0.0
+
+
 def test_pchip_grid_cache_reuses_reference_rule(monkeypatch):
     vr = np.array([0.25, 1.0])
     vx = np.array([-1.0, 0.0, 1.0])
@@ -575,3 +675,181 @@ def test_distribution_integration_method_validation():
     assert validate_distribution_integration_method("pchip") == "pchip"
     with pytest.raises(ValueError, match="Unsupported distribution_integration"):
         validate_distribution_integration_method("linear")
+
+
+def test_pchip_full_flux_matches_consistently_partitioned_half_spaces():
+    from KN1DPy.make_dvr_dvx import VSpace_Differentials
+
+    vr = np.array([0.2, 0.65, 1.4])
+    vx = np.array([-1.8, -0.2, 0.3, 1.5])
+    vdiff = VSpace_Differentials(vr, vx)
+    distribution = np.exp(-vr[:, None] ** 2 - vx[None, :] ** 2) * (
+        1.0 + 0.15 * vx[None, :]
+    )
+
+    full = integrate_distribution_moments(
+        distribution, vr, vx, ("axial_flux",), vdiff=vdiff, method="pchip"
+    )["axial_flux"]
+    incoming = integrate_half_space_flux(
+        distribution, vr, vx, positive=True, vdiff=vdiff, method="pchip"
+    )
+    outgoing = integrate_half_space_flux(
+        distribution, vr, vx, positive=False, vdiff=vdiff, method="pchip"
+    )
+    np.testing.assert_allclose(incoming + outgoing, full, rtol=5e-14, atol=1e-14)
+
+
+def test_pchip_integral_of_generation_sum_is_not_assumed_additive():
+    from KN1DPy.make_dvr_dvx import VSpace_Differentials
+
+    vr = np.array([0.2, 0.6, 1.3])
+    vx = np.array([-1.7, -0.4, 0.35, 1.6])
+    vdiff = VSpace_Differentials(vr, vx)
+    first = np.exp(-vr[:, None] ** 2 - (vx[None, :] - 0.25) ** 2)
+    second = 0.7 * np.exp(-0.8 * vr[:, None] ** 2 - (vx[None, :] + 0.55) ** 2)
+    integrate = lambda f: integrate_distribution_moments(  # noqa: E731
+        f, vr, vx, ("density",), vdiff=vdiff, method="pchip"
+    )["density"]
+
+    summed_reconstruction = integrate(first + second)
+    separate_reconstructions = integrate(first) + integrate(second)
+    assert abs(summed_reconstruction - separate_reconstructions) > 1e-6
+
+
+def test_speed_moment_is_available_for_both_integration_methods():
+    from KN1DPy.make_dvr_dvx import VSpace_Differentials
+
+    vr = np.array([0.2, 0.55, 1.2])
+    vx = np.array([-1.4, -0.25, 0.45, 1.3])
+    distribution = np.exp(-vr[:, None]**2-vx[None, :]**2)
+    vdiff = VSpace_Differentials(vr, vx)
+    center = integrate_distribution_moments(
+        distribution, vr, vx, ("speed",), dvr_vol=vdiff.dvr_vol,
+        dvx=vdiff.dvx, method="center",
+    )["speed"]
+    pchip = integrate_distribution_moments(
+        distribution, vr, vx, ("speed",), vdiff=vdiff, method="pchip",
+    )["speed"]
+    backend = distribution_integration.HybridPCHIPDistribution(
+        distribution, vr, vx, vdiff
+    )
+    radial = np.linspace(0.0, backend.rface, 801)
+    axial = np.linspace(backend.xleft, backend.xright, 1601)
+    values = backend.evaluate(radial[:, None], axial[None, :])
+    integrand = (
+        2*np.pi*radial[:, None]
+        *np.sqrt(radial[:, None]**2+axial[None, :]**2)
+        *values
+    )
+    high_resolution = np.trapezoid(
+        np.trapezoid(integrand, axial, axis=1), radial
+    )
+    assert np.isfinite(center) and center > 0.0
+    np.testing.assert_allclose(pchip, high_resolution, rtol=4.0e-4)
+
+
+def test_shifted_maxwellian_reuses_precomputed_velocity_differentials():
+    from KN1DPy.create_shifted_maxwellian import create_shifted_maxwellian
+    from KN1DPy.make_dvr_dvx import VSpace_Differentials
+
+    vr = np.array([0.15, 0.45, 0.9, 1.6])
+    vx = np.array([-2.0, -1.1, -0.3, 0.4, 1.2, 2.1])
+    vdiff = VSpace_Differentials(vr, vx)
+    for method in ("center", "pchip"):
+        args = (vr, vx, np.array([0.6]), np.array([0.0]), 1, 1, 1.0)
+        internal = create_shifted_maxwellian(
+            *args, distribution_integration=method
+        )
+        reused = create_shifted_maxwellian(
+            *args, distribution_integration=method, vdiff=vdiff
+        )
+        np.testing.assert_array_equal(reused, internal)
+
+
+def test_hybrid_axial_reconstruction_preserves_nodes_scale_and_nonnegative_values():
+    x = np.linspace(-4.0, 4.0, 17)
+    line = np.exp(-0.5*x*x)
+    reconstruction = _HybridAxialSpline(x, line[None, :])
+    np.testing.assert_allclose(reconstruction(x)[0], line, rtol=2e-15, atol=0.0)
+    assert reconstruction(0.125).shape == (1,)
+    points = np.linspace(-4.0, 4.0, 1001)
+    values = reconstruction(points)[0]
+    assert np.min(values) >= 0.0
+    scaled = _HybridAxialSpline(x, (7.25*line)[None, :])
+    np.testing.assert_allclose(scaled(points)[0], 7.25*values, rtol=3e-14, atol=1e-15)
+
+
+def test_hybrid_peak_bounds_match_scalar_roundoff_plateau_classification():
+    epsilon = np.finfo(float).eps
+    lines = np.array([
+        [0.5, 1.0, 1.0 + 24*epsilon, 0.5, 0.2, 0.2],
+        [0.5, 1.0, 1.0 + 48*epsilon, 0.5, 0.2, 0.2],
+        [0.5, 1.0, 0.5, 0.7, 1.2, 0.2],
+        [1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        [1.0, 0.8, 0.6, 0.4, 0.2, 0.1],
+    ])
+    expected = np.array([
+        (_HybridAxialSpline._peak_indices(line)[0],
+         _HybridAxialSpline._peak_indices(line)[-1])
+        for line in lines
+    ])
+    actual = _HybridAxialSpline._peak_bounds(lines)
+    scaled = _HybridAxialSpline._peak_bounds(lines * 1.0e-12)
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(scaled, expected)
+    np.testing.assert_array_equal(actual[0], (1, 2))
+    np.testing.assert_array_equal(actual[1], (2, 2))
+
+
+def test_hybrid_axial_nonpositive_line_falls_back_to_ordinary_pchip():
+    x = np.linspace(-2.0, 2.0, 9)
+    lines = np.array([
+        [1.0, 0.7, 0.2, 0.0, -0.1, 0.3, 0.5, 0.2, 0.1],
+        [1.0, 0.7, 0.2, 0.0, 0.1, 0.3, 0.5, 0.2, 0.1],
+    ])
+    points = np.linspace(-2.0, 2.0, 101)
+    hybrid = _HybridAxialSpline(x, lines)
+    ordinary = distribution_integration.PchipInterpolator(x, lines, axis=1, extrapolate=False)
+    np.testing.assert_array_equal(hybrid(points)[0], ordinary(points)[0])
+
+
+def test_hybrid_keeps_interpeak_and_nonpositive_regions_ordinary_pchip():
+    x = np.linspace(-4.0, 4.0, 17)
+    positive = np.exp(-0.5*(x-2.0)**2) + 0.8*np.exp(-0.5*(x+2.0)**2)
+    signed = positive.copy()
+    signed[8] = 0.0
+    samples = np.vstack((positive, signed))
+    points = np.linspace(-0.7, 0.7, 71)
+    hybrid = _HybridAxialSpline(x, samples)
+    ordinary = distribution_integration.PchipInterpolator(x, samples, axis=1, extrapolate=False)
+    np.testing.assert_array_equal(hybrid(points)[0], ordinary(points)[0])
+    np.testing.assert_array_equal(hybrid(points)[1], ordinary(points)[1])
+
+
+def test_hybrid_paired_evaluation_matches_full_value_and_derivative():
+    x = np.linspace(-4.0, 4.0, 17)
+    lines = np.vstack((
+        np.exp(-0.5*x*x),
+        np.exp(-0.5*(x - 0.45)**2) + 0.2*np.exp(-0.5*(x + 1.1)**2),
+    ))
+    spline = _HybridAxialSpline(x, lines)
+    points = np.linspace(-3.7, 3.7, 301)
+    line_indices = np.repeat(np.arange(lines.shape[0]), points.size)
+    paired_points = np.tile(points, lines.shape[0])
+    for nu in (0, 1):
+        full = spline(points, nu=nu)
+        expected = full[line_indices, np.tile(np.arange(points.size), lines.shape[0])]
+        actual = spline.evaluate_pairs(paired_points, line_indices, nu=nu)
+        np.testing.assert_allclose(actual, expected, rtol=2e-13, atol=2e-14)
+
+
+def test_hybrid_reconstruction_is_first_derivative_continuous_at_nodes():
+    x = np.linspace(-4.0, 4.0, 17)
+    line = np.exp(-0.5*x*x)[None, :]
+    spline = _HybridAxialSpline(x, line)
+    derivative_at_nodes = spline(x, nu=1)[0]
+    step = 1e-7
+    left = (spline(x[1:-1])[0] - spline(x[1:-1]-step)[0]) / step
+    right = (spline(x[1:-1]+step)[0] - spline(x[1:-1])[0]) / step
+    np.testing.assert_allclose(left, derivative_at_nodes[1:-1], rtol=2e-6, atol=2e-7)
+    np.testing.assert_allclose(right, derivative_at_nodes[1:-1], rtol=2e-6, atol=2e-7)

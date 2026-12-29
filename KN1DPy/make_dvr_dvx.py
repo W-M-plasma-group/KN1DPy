@@ -46,6 +46,30 @@ class VSpace_Differentials:
                 Array of axial velocities.
         '''
 
+        vr = np.asarray(vr)
+        vx = np.asarray(vx)
+        if vr.ndim != 1 or vx.ndim != 1:
+            raise ValueError("vr and vx must be one-dimensional arrays")
+        if vr.size < 2 or vx.size < 2:
+            raise ValueError("vr and vx must each contain at least two nodes")
+        if (
+            not np.issubdtype(vr.dtype, np.number)
+            or np.iscomplexobj(vr)
+            or not np.issubdtype(vx.dtype, np.number)
+            or np.iscomplexobj(vx)
+        ):
+            raise ValueError("vr and vx must contain finite real numeric values")
+        if not np.all(np.isfinite(vr)) or not np.all(np.isfinite(vx)):
+            raise ValueError("vr and vx must contain only finite values")
+        if np.any(np.diff(vr) <= 0.0):
+            raise ValueError("vr must be strictly increasing")
+        if np.any(np.diff(vx) <= 0.0):
+            raise ValueError("vx must be strictly increasing")
+        if np.any(vr <= 0.0):
+            raise ValueError("vr nodes must be strictly positive")
+        if not np.any(vx < 0.0) or not np.any(vx > 0.0):
+            raise ValueError("vx must contain both negative and positive nodes")
+
         # --- Calculations for r-dimension ---
         vr_extend = np.append(vr, 2*vr[-1] - vr[-2])
         vr_mid = np.concatenate(([0.0], 0.5*(vr_extend + np.roll(vr_extend, -1)))) #midpoints between each value in vr
@@ -102,13 +126,13 @@ class VSpace_Differentials:
         string += "    dvr: " + str(self.dvr) + "\n"
         string += "    vr_right_bound: " + str(self.vr_right_bound) + "\n"
         string += "    vr_left_bound: " + str(self.vr_left_bound) + "\n"
-        string += "    vx_right_bound: " + str(self.vx_right_bound) + "\n"
+        string += "    neg index range: " + str(self.vx_right_bound) + "\n"
         string += "    vx_left_bound: " + str(self.vx_left_bound) + "\n"
         string += "    volume: " + str(self.volume) + "\n"
         string += "    vth_dvx: " + str(self.vth_dvx) + "\n"
         string += "    vx_dvx: " + str(self.vx_dvx) + "\n"
         string += "    vr_dvr: " + str(self.vr_dvr) + "\n"
         string += "    vmag_squared: " + str(self.vmag_squared) + "\n"
-        string += "    pos index range: " + str(self.pos_vx0) + ", " + str(self.pos_vxn) + "\n"
-        string += "    vx_right_bound: " + str(self.neg_vx0) + ", " + str(self.neg_vxn)  + "\n"
+        string += "    pos index range: " + str(self.vx_pos_start) + ", " + str(self.vx_pos_end) + "\n"
+        string += "    neg index range: " + str(self.vx_neg_start) + ", " + str(self.vx_neg_end)  + "\n"
         return string

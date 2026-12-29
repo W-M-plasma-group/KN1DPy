@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import warnings
 
 import numpy as np
 from numpy.typing import NDArray
@@ -7,6 +8,7 @@ from .common import constants as CONST
 from .distribution_integration import (
     integrate_center_distribution,
     integrate_distribution_moments,
+    integrate_half_space_flux,
     total_kinetic_energy_flux,
     validate_distribution_integration_method,
 )
@@ -17,7 +19,7 @@ from .common.Kinetic_H import (
     Kinetic_H_Internal,
     Kinetic_H_Output,
 )
-from .create_shifted_maxwellian import create_shifted_maxwellian
+from .create_shifted_maxwellian import PchipMaxwellianCache, create_shifted_maxwellian
 from .kinetic_mesh import KineticMesh
 from .make_dvr_dvx import VSpace_Differentials
 from .rates.adas.adas_ionisation import acd_adas, scd_adas
@@ -151,7 +153,8 @@ class KineticH:
                  compute_errors: bool = False, debrief: int = 0, debug: int = 0, config: KHConfig = None, coll_config: KHCollisions = None,
                  return_gen0: bool = False, return_all_generations: bool = False,
                  return_fH_gen0: bool = False,
-                 distribution_integration: str = "center"):
+                 distribution_integration: str = "center",
+                 grid_spacing_policy: str = "raise"):
         '''
         Parameters
         ----------
@@ -262,6 +265,12 @@ class KineticH:
         self.distribution_integration = validate_distribution_integration_method(
             self.distribution_integration
         )
+        self._pchip_maxwellian_cache = PchipMaxwellianCache()
+        if grid_spacing_policy not in {"raise", "warn"}:
+            raise ValueError("grid_spacing_policy must be 'raise' or 'warn'")
+        self.grid_spacing_policy = grid_spacing_policy
+        self.grid_spacing_history = []
+        self._grid_spacing_warning_emitted = False
 
         # Shorthand sizes for main mesh variables
         self.nvr = mesh.vr.size
@@ -547,7 +556,7 @@ class KineticH:
         Beta_CX_sum += Beta_CX
 
         # Update MH_*_sum using last generation
-        m_vals = self._compute_mh_values(fHG, NHG[:,igen])
+        m_vals = self._compute_mh_values(fHG, NHG[:,igen], generation=igen)
         m_sums.H_H += m_vals.H_H
         m_sums.H_P += m_vals.H_P
         m_sums.H_H2 += m_vals.H_H2
@@ -594,7 +603,7 @@ class KineticH:
             Beta_CX_sum += Beta_CX
 
             # Elastic collision maxwellians
-            m_vals = self._compute_mh_values(fHG, NHG[:,igen-1])
+            m_vals = self._compute_mh_values(fHG, NHG[:,igen-1], generation=igen-1)
             m_sums.H_H += m_vals.H_H
             m_sums.H_P += m_vals.H_P
             m_sums.H_H2 += m_vals.H_H2
@@ -613,9 +622,17 @@ class KineticH:
                     vdiff=self.vdiff, method=self.distribution_integration,
                 )["density"]
 
-            # Add result to total neutral distribution function
+            # Reintegrate the sum for PCHIP: nonlinear reconstruction is not additive.
             fH += fHG
-            nH += NHG[:,igen]
+            if self.distribution_integration == "pchip":
+                for k in range(nx):
+                    nH[k] = integrate_distribution_moments(
+                        fH[:,:,k], self.mesh.vr, self.mesh.vx, ("density",),
+                        dvr_vol=self.dvr_vol, dvx=self.dvx,
+                        vdiff=self.vdiff, method=self.distribution_integration,
+                    )["density"]
+            else:
+                nH += NHG[:,igen]
 
 
             # Compute 'generation error': Delta_nHG=max(NHG(*,igen)/max(nH))
@@ -636,63 +653,38 @@ class KineticH:
 
         dvr_vol, dvx = self.dvr_vol, self.dvx
         vx, vr = self.mesh.vx, self.mesh.vr
+        method = getattr(self, "distribution_integration", "center")
+        vdiff = getattr(self, "vdiff", None)
 
-        # GammaxH - particle flux in x direction
+        # Evaluate ordinary distribution moments together, using one reconstruction per slice.
         GammaxH = np.zeros(self.nx)
-        for k in range(self.nx):
-            GammaxH[k] = self.vth*integrate_distribution_moments(
-                fH[:,:,k], vr, vx, ("axial_flux",),
-                dvr_vol=dvr_vol, dvx=dvx,
-                vdiff=self.vdiff, method=self.distribution_integration,
-            )["axial_flux"]
-
-        # VxH - x velocity
-        VxH = GammaxH / nH
-        VxH_vth = VxH / self.vth
-
-        # Magnitude of random velocity at each mesh point
-        # vr2vx2_ran.shape = (self.nvr, self.nvx, self.nx)
-        # vr2vx2_ran[i,j,k] = vr[i]**2 + (vx[j] - VxH2[k])**2
-        vr2vx2_ran = vr[:,None,None]**2 + (vx[None,:,None] - VxH_vth[None,None,:])**2
-
-        # pH - pressure
         pH = np.zeros(self.nx)
-        pH_coef = (self.mu*CONST.H_MASS)*(self.vth**2) / (3*CONST.Q)
+        qxH = np.zeros(self.nx)
+        pH_coef = self.mu*CONST.H_MASS*self.vth**2/(3*CONST.Q)
+        piH_coef = self.mu*CONST.H_MASS*self.vth**2/CONST.Q
+        qxH_coef = 0.5*self.mu*CONST.H_MASS*self.vth**3
         for k in range(self.nx):
-            pH[k] = integrate_distribution_moments(
-                fH[:,:,k], vr, vx, ("total_random_energy",),
-                dvr_vol=dvr_vol, dvx=dvx, reference_velocity=VxH_vth[k],
-                vdiff=self.vdiff, method=self.distribution_integration,
-            )["total_random_energy"]
-        pH *= pH_coef
-
-        # TH - temperature
-        TH = pH/nH
-
-        # piH_xx, piH_yy, piH_zz
-        piH_coef = (self.mu*CONST.H_MASS)*(self.vth**2) / CONST.Q
-        for k in range(self.nx):
-            stress_moments = integrate_distribution_moments(
-                fH[:,:,k], vr, vx, ("axial_second_centered", "radial_second"),
-                dvr_vol=dvr_vol, dvx=dvx, reference_velocity=VxH_vth[k],
-                vdiff=self.vdiff, method=self.distribution_integration,
+            moments = integrate_distribution_moments(
+                fH[:,:,k], vr, vx,
+                ("density", "axial_flux", "total_random_energy",
+                 "axial_second_centered", "radial_second", "axial_energy_flux"),
+                dvr_vol=dvr_vol, dvx=dvx, reference_velocity=None,
+                vdiff=vdiff, method=method,
             )
-            self.Output.piH_xx[k] = stress_moments["axial_second_centered"]
-            self.Output.piH_yy[k] = stress_moments["radial_second"]
+            nH[k] = moments["density"]
+            GammaxH[k] = self.vth*moments["axial_flux"]
+            pH[k] = pH_coef*moments["total_random_energy"]
+            self.Output.piH_xx[k] = moments["axial_second_centered"]
+            self.Output.piH_yy[k] = moments["radial_second"]
+            qxH[k] = qxH_coef*moments["axial_energy_flux"]
+
+        VxH = GammaxH/nH
+        VxH_vth = VxH/self.vth
+        vr2vx2_ran = vr[:,None,None]**2 + (vx[None,:,None] - VxH_vth[None,None,:])**2
+        TH = pH/nH
         self.Output.piH_xx = piH_coef*self.Output.piH_xx - pH
         self.Output.piH_yy = 0.5*piH_coef*self.Output.piH_yy - pH
         self.Output.piH_zz = np.copy(self.Output.piH_yy)
-
-        # qxH
-        qxH = np.zeros(self.nx)
-        qxH_coef = 0.5*(self.mu*CONST.H_MASS)*(self.vth**3)
-        for k in range(self.nx):
-            qxH[k] = integrate_distribution_moments(
-                fH[:,:,k], vr, vx, ("axial_energy_flux",),
-                dvr_vol=dvr_vol, dvx=dvx, reference_velocity=VxH_vth[k],
-                vdiff=self.vdiff, method=self.distribution_integration,
-            )["axial_energy_flux"]
-        qxH *= qxH_coef
 
         if self.recomb:
             self.Output.SRecomb = self.vth*self.Internal.ni*self.Internal.Rec
@@ -718,8 +710,7 @@ class KineticH:
             Sion[k] = self.vth*nH[k]*self.Internal.alpha_ion[k]
             self.Output.SourceH[k] = integrate_distribution_moments(
                 fSH[:,:,k], vr, vx, ("density",),
-                dvr_vol=dvr_vol, dvx=dvx,
-                vdiff=self.vdiff, method=self.distribution_integration,
+                dvr_vol=dvr_vol, dvx=dvx, vdiff=vdiff, method=method,
             )["density"]
             SideWallH[k] = integrate_center_distribution(gamma_wall[:,:,k]*fH[:,:,k], dvr_vol, dvx)
 
@@ -758,21 +749,19 @@ class KineticH:
         QH_total = QH + RxH*VxH + 0.5*(self.mu*CONST.H_MASS)*NetHSource*VxH*VxH
 
         #	Albedo
-        gammax_plus = self.vth*integrate_distribution_moments(
-            fH[:,:,0], vr, vx, ("axial_flux",),
-            dvr_vol=dvr_vol, dvx=dvx, axial_indices=vx > 0,
-            vdiff=self.vdiff, method=self.distribution_integration,
-        )["axial_flux"]
-        gammax_minus = self.vth*integrate_distribution_moments(
-            fH[:,:,0], vr, vx, ("axial_flux",),
-            dvr_vol=dvr_vol, dvx=dvx, axial_indices=vx < 0,
-            vdiff=self.vdiff, method=self.distribution_integration,
-        )["axial_flux"]
-        self.GammaxH_incoming_center = float(gammax_plus)
-        self.GammaxH_outgoing_center = float(gammax_minus)
+        gammax_incoming = self.vth*integrate_half_space_flux(
+            fH[:,:,0], vr, vx, positive=True, vdiff=vdiff,
+            method=method, dvr_vol=dvr_vol, dvx=dvx,
+        )
+        gammax_outgoing = self.vth*integrate_half_space_flux(
+            fH[:,:,0], vr, vx, positive=False, vdiff=vdiff,
+            method=method, dvr_vol=dvr_vol, dvx=dvx,
+        )
+        self.GammaxH_incoming = float(gammax_incoming)
+        self.GammaxH_outgoing = float(gammax_outgoing)
         AlbedoH = 0.0
-        if np.abs(gammax_plus) > 0:
-            AlbedoH = -gammax_minus/gammax_plus
+        if np.abs(gammax_incoming) > 0:
+            AlbedoH = -gammax_outgoing/gammax_incoming
 
 
         results = KHResults(fH, nH, GammaxH, VxH, pH, TH, qxH, qxH_total, NetHSource, Sion, QH, RxH, QH_total, AlbedoH, SideWallH)
@@ -802,7 +791,12 @@ class KineticH:
         VxH = np.zeros(nx)
         if self.COLLISIONS.H_P_EL or self.COLLISIONS.H2_H_EL or self.COLLISIONS.H_H_EL:
             for k in range(nx):
-                VxH[k] = self.vth*np.sum(self.dvr_vol*(fH[:,:,k] @ (self.mesh.vx*self.dvx))) / nH[k]
+                moments = integrate_distribution_moments(
+                    fH[:,:,k], self.mesh.vr, self.mesh.vx, ("axial_flux",),
+                    dvr_vol=self.dvr_vol, dvx=self.dvx, vdiff=self.vdiff,
+                    method=self.distribution_integration,
+                )
+                VxH[k] = self.vth*moments["axial_flux"]/nH[k]
 
         #	Compute Omega_H_P for present fH and Alpha_H_P if H_P elastic collisions are included
         if self.COLLISIONS.H_P_EL:
@@ -829,16 +823,37 @@ class KineticH:
             self._debrief_msg('Computing Omega_H_H', 1)
 
             Wperp_paraH = np.zeros(nx)
-            vr2_2vx_ran2 = np.zeros((nvr,nvx))
-            if np.sum(self.Internal.MH_H_sum) <= 0:
-                for k in range(nx):
-                    # vr2vx2_ran2[i,j] = vr[i]**2 + 2*(vx[j] - VxH[k])**2
-                    vr2_2vx_ran2 = self.mesh.vr[:,None]**2 - 2*(self.mesh.vx[None,:] - VxH[k])**2
-                    Wperp_paraH[k] = np.sum(self.dvr_vol*((vr2_2vx_ran2*fH[:,:,k]) @ self.dvx)) / nH[k]
+            if self.distribution_integration == "center":
+                if np.sum(self.Internal.MH_H_sum) <= 0:
+                    for k in range(nx):
+                        # Preserve the historical CENTER expression, including its velocity-unit convention.
+                        vr2_2vx_ran2 = self.mesh.vr[:,None]**2 - 2*(self.mesh.vx[None,:]-VxH[k])**2
+                        Wperp_paraH[k] = np.sum(
+                            self.dvr_vol*((vr2_2vx_ran2*fH[:,:,k]) @ self.dvx)
+                        )/nH[k]
+                else:
+                    for k in range(nx):
+                        M_fH = self.Internal.MH_H_sum[:,:,k]-fH[:,:,k]
+                        Wperp_paraH[k] = -np.sum(
+                            self.dvr_vol*((self.vr2_2vx2_2D*M_fH) @ self.dvx)
+                        )/nH[k]
             else:
                 for k in range(nx):
-                    M_fH = self.Internal.MH_H_sum[:,:,k] - fH[:,:,k]
-                    Wperp_paraH[k] = -np.sum(self.dvr_vol*((self.vr2_2vx2_2D*M_fH) @ self.dvx)) / nH[k]
+                    moment_distribution = fH[:,:,k]
+                    sign = 1.0
+                    if np.sum(self.Internal.MH_H_sum) > 0:
+                        moment_distribution = self.Internal.MH_H_sum[:,:,k]-moment_distribution
+                        sign = -1.0
+                    moments = integrate_distribution_moments(
+                        moment_distribution, self.mesh.vr, self.mesh.vx,
+                        ("radial_second", "axial_second_centered"),
+                        dvr_vol=self.dvr_vol, dvx=self.dvx,
+                        reference_velocity=VxH[k]/self.vth,
+                        vdiff=self.vdiff, method=self.distribution_integration,
+                    )
+                    Wperp_paraH[k] = sign*(
+                        moments["radial_second"]-2*moments["axial_second_centered"]
+                    )/nH[k]
 
             for k in range(nx):
                 Work = fH[:,:,k].reshape((nvr*nvx), order='F')
@@ -925,7 +940,7 @@ class KineticH:
         return Beta_CX
 
 
-    def _compute_mh_values(self, fH, nH):
+    def _compute_mh_values(self, fH, nH, generation=0):
         '''
         Compute collision distributions using Eqs. (3.6)-(3.8)
         '''
@@ -937,18 +952,28 @@ class KineticH:
         THG = np.zeros(self.nx)
         if self.COLLISIONS.H_H_EL or self.COLLISIONS.H_P_EL or self.COLLISIONS.H2_H_EL:
 
-            # Compute VxHG, THG
-            for k in range(0, self.nx):
-                VxHG[k] = self.vth*np.sum(self.dvr_vol*(fH[:,:,k] @ (self.mesh.vx*self.dvx))) / nH[k]
-                vr2vx2_ran2 = (self.mesh.vr[:, None]**2 + (self.mesh.vx[None, :] - VxHG[k]/self.vth)**2)
-                THG[k] = (self.mu*CONST.H_MASS)*(self.vth**2)*np.sum(self.dvr_vol*((vr2vx2_ran2*fH[:,:,k]) @ self.dvx)) / (3*CONST.Q*nH[k])
+            # Compute VxHG, THG from one selected-method grouped moment evaluation.
+            for k in range(self.nx):
+                moments = integrate_distribution_moments(
+                    fH[:,:,k], self.mesh.vr, self.mesh.vx,
+                    ("density", "axial_flux", "total_random_energy"),
+                    dvr_vol=self.dvr_vol, dvx=self.dvx,
+                    vdiff=self.vdiff, method=self.distribution_integration,
+                    reference_velocity=None,
+                )
+                density = moments["density"]
+                VxHG[k] = self.vth*moments["axial_flux"]/density
+                THG[k] = (
+                    self.mu*CONST.H_MASS*self.vth**2*moments["total_random_energy"]
+                    /(3*CONST.Q*density)
+                )
 
             if self.COLLISIONS.H_H_EL:
 
                 self._debrief_msg('Computing MH_H', 1)
 
                 # Compute MH_H
-                Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, THG, VxHG, self.mu, 1, self.mesh.Tnorm, distribution_integration=self.distribution_integration)
+                Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, THG, VxHG, self.mu, 1, self.mesh.Tnorm, distribution_integration=self.distribution_integration, vdiff=self.vdiff, compensation_cache=self._pchip_maxwellian_cache, compensation_context=f"H.mh.g{generation}.H_H", cache_solution=False)
                 MH_H = Maxwell*nH
 
             if self.COLLISIONS.H_P_EL:
@@ -958,7 +983,7 @@ class KineticH:
                 # Compute MH_P
                 vx_shift = (VxHG + self.vxi) / 2
                 Tmaxwell = THG + (2/4)*(self.mesh.Ti - THG + self.mu*CONST.H_MASS*((self.vxi - VxHG)**2) / (6*CONST.Q))
-                Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, Tmaxwell, vx_shift, self.mu, 1, self.mesh.Tnorm, distribution_integration=self.distribution_integration)
+                Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, Tmaxwell, vx_shift, self.mu, 1, self.mesh.Tnorm, distribution_integration=self.distribution_integration, vdiff=self.vdiff, compensation_cache=self._pchip_maxwellian_cache, compensation_context=f"H.mh.g{generation}.H_P", cache_solution=False)
                 MH_P = Maxwell*nH
 
             if self.COLLISIONS.H2_H_EL:
@@ -968,7 +993,7 @@ class KineticH:
                 # Compute MH_H2
                 vx_shift = (VxHG + 2*self.H2_Moments.VxH2) / 3
                 Tmaxwell = THG + (4/9)*(self.H2_Moments.TH2 - THG + 2*self.mu*CONST.H_MASS*((self.H2_Moments.VxH2 - VxHG)**2) / (6*CONST.Q))
-                Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, Tmaxwell, vx_shift, self.mu, 1, self.mesh.Tnorm, distribution_integration=self.distribution_integration)
+                Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, Tmaxwell, vx_shift, self.mu, 1, self.mesh.Tnorm, distribution_integration=self.distribution_integration, vdiff=self.vdiff, compensation_cache=self._pchip_maxwellian_cache, compensation_context=f"H.mh.g{generation}.H_H2", cache_solution=False)
                 MH_H2 = Maxwell*nH
 
         return CollisionType(MH_H, MH_P, MH_H2)
@@ -1064,7 +1089,7 @@ class KineticH:
 
         # Compute Fi_hat
         self._debrief_msg('Computing fi_hat', 1)
-        self.Internal.fi_hat = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, self.mesh.Ti, self.vxi, self.mu, 1, self.mesh.Tnorm, distribution_integration=self.distribution_integration)
+        self.Internal.fi_hat = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, self.mesh.Ti, self.vxi, self.mu, 1, self.mesh.Tnorm, distribution_integration=self.distribution_integration, vdiff=self.vdiff, compensation_cache=self._pchip_maxwellian_cache, compensation_context="H.init_protons")
 
         return
 
@@ -1507,7 +1532,7 @@ class KineticH:
         #	Test: The average speed of a non-shifted maxwellian should be 2*Vth*sqrt(Ti[x]/Tnorm)/sqrt(pi)
 
         vx_shift = np.zeros(self.nx)
-        Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, self.mesh.Ti, vx_shift, self.mu, 1, self.mesh.Tnorm, distribution_integration=self.distribution_integration)
+        Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, self.mesh.Ti, vx_shift, self.mu, 1, self.mesh.Tnorm, distribution_integration=self.distribution_integration, vdiff=self.vdiff, compensation_cache=self._pchip_maxwellian_cache, compensation_context="H.vbar_error")
 
         vbar_test = np.zeros((self.nvr,self.nvx,self.ntheta))
         self.Errors.vbar_error = np.zeros(self.nx)
@@ -1847,26 +1872,30 @@ class KineticH:
         Max_dxL = self.Errors.Max_dx[0:self.nx-1]
         Max_dxR = self.Errors.Max_dx[1:self.nx]
         self.Errors.Max_dx = np.minimum(Max_dxL, Max_dxR)
-        ilarge = np.argwhere(self.Errors.Max_dx < dx[0:self.nx-1])
-
-        if ilarge.size > 0:
-            print(self.prompt+'x mesh spacing is too large!') #NOTE Check Formatting
-            out = ""
-            jj = 0
-
-            #	Not sure the output is formatted correctly
-
-            print(' \t    x(k+1)-x(k)   Max_dx(k)\t   x(k+1)-x(k)   Max_dx(k)\t   x(k+1)-x(k)   Max_dx(k)\t   x(k+1)-x(k)   Max_dx(k)\t   x(k+1)-x(k)   Max_dx(k)')
-            for ii in range(ilarge.size):
-                jj += 1
-                out += ((str(ilarge[ii])+' \t')[:8]+(str(self.mesh.x[ilarge[ii]+1]-self.mesh.x[ilarge[ii]])+'        ')[:6]+'        '+str(self.Errors.Max_dx[ilarge[ii]])[:4]+'\t')
-                if jj>4:
-                    print(out)
-                    jj = 0
-                    out = "\t"
-            if jj>0:
-                print(out)
-            raise Exception("x mesh spacing is too large")
+        violating = np.flatnonzero(self.Errors.Max_dx < dx[:self.nx-1])
+        if violating.size:
+            ratios = dx[:self.nx-1][violating] / self.Errors.Max_dx[violating]
+            history = getattr(self, "grid_spacing_history", None)
+            if history is not None:
+                history.append({
+                    "violating_intervals": violating.astype(int).tolist(),
+                    "dx_m": dx[:self.nx-1][violating].astype(float).tolist(),
+                    "allowed_dx_m": self.Errors.Max_dx[violating].astype(float).tolist(),
+                    "ratio": ratios.astype(float).tolist(),
+                    "max_ratio": float(np.max(ratios)),
+                })
+            message = (
+                f"x mesh spacing exceeds the atomic transport limit in "
+                f"{violating.size}/{self.nx - 1} intervals; "
+                f"maximum dx/allowed_dx={np.max(ratios):.6g}"
+            )
+            if getattr(self, "grid_spacing_policy", "raise") == "warn":
+                if not getattr(self, "_grid_spacing_warning_emitted", False):
+                    warnings.warn(message, RuntimeWarning, stacklevel=2)
+                    self._grid_spacing_warning_emitted = True
+            else:
+                print(self.prompt + message)
+                raise Exception("x mesh spacing is too large")
 
         return
 

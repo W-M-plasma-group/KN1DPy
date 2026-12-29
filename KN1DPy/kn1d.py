@@ -21,6 +21,11 @@ from .kinetic_mesh import KineticMesh
 from .make_dvr_dvx import VSpace_Differentials
 from .rates.adas import adas_emissivity
 from .rates.johnson_hinnov.johnson_hinnov import Johnson_Hinnov
+from .velocity_grid_diagnostics import (
+    assess_distribution_energy_resolution,
+    distribution_energy_weights,
+    select_targeted_energy_nodes,
+)
 from .utils import (
     convert_config_dict_to_dataclasses,
     convert_config_file_to_dataclasses,
@@ -211,6 +216,59 @@ def _pchip_h_final_moments(fH, mesh, mu, vth, vdiff):
     return _pchip_physical_moment_report(fH, mesh, mu, vth, vdiff, molecular=False)
 
 
+def _wall_maxwellian_and_atomic_e0(
+    vr, vx, tnorm, mu, wall_temperature, selected_integration, vdiff,
+):
+    maxwellian = create_shifted_maxwellian(
+        vr,
+        vx,
+        np.array([wall_temperature]),
+        np.array([0.0]),
+        mu,
+        2,
+        tnorm,
+        distribution_integration=selected_integration,
+        vdiff=vdiff,
+    )
+    if selected_integration == "pchip":
+        energy, weights = distribution_energy_weights(
+            maxwellian[:, :, 0], vr, vx, vdiff, tnorm
+        )
+        energy_nodes, _ = select_targeted_energy_nodes(energy, weights)
+    else:
+        energy_nodes = np.array([], dtype=float)
+    return maxwellian, energy_nodes
+
+
+def _atomic_grid_energy_nodes(selected_integration, configured_nodes, reference_nodes):
+    configured_nodes = np.asarray(configured_nodes, dtype=float)
+    if configured_nodes.size == 0:
+        configured_nodes = np.array([0.0])
+    else:
+        configured_nodes = np.unique(configured_nodes)
+    if selected_integration == "center":
+        return configured_nodes
+    return np.unique(np.concatenate((
+        configured_nodes[configured_nodes > 0.0],
+        np.asarray(reference_nodes, dtype=float),
+    )))
+
+
+def _coupled_velocity_remap(
+    distribution, mesh_source, mesh_destination, selected_integration,
+    do_warn, debug,
+):
+    return interp_fvrvxx(
+        distribution,
+        mesh_source,
+        mesh_destination,
+        do_warn=do_warn,
+        debug=debug,
+        distribution_integration=selected_integration,
+        remapping_method=selected_integration,
+        compensation_diagnostics=True,
+    )
+
 
 def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
          truncate = 1.0e-3, max_gen = 100,
@@ -222,7 +280,8 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
          config_path = None,
          return_gen0 = False, return_all_generations = False,
          return_fH_gen0 = False,
-         distribution_integration = None) -> dict:
+         distribution_integration = None,
+         atomic_spacing_policy = "raise") -> dict:
     '''
     Computes the molecular and atomic neutral profiles for inputted profiles
     of Ti(x), Te(x), n(x), and molecular neutral pressure, GaugeH2, at the boundary using
@@ -334,6 +393,8 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
         else cfg_h.distribution_integration
     )
     selected_integration = validate_distribution_integration_method(selected_integration)
+    if atomic_spacing_policy not in {"raise", "warn"}:
+        raise ValueError("atomic_spacing_policy must be 'raise' or 'warn'")
     ion_rate_option = cfg_h.ion_rate
     recomb_rate_option = cfg_h.recomb_rate
     if cfg_h.cx_rate not in valid_cx_rates:
@@ -393,8 +454,23 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
         fctr=fctr_h2, h2_rate=cfg_h2.h2_rate,
     )
 
+    molecular_differentials = VSpace_Differentials(kh2_mesh.vr, kh2_mesh.vx)
+    Maxwell, targeted_atomic_e0 = _wall_maxwellian_and_atomic_e0(
+        kh2_mesh.vr,
+        kh2_mesh.vx,
+        kh2_mesh.Tnorm,
+        mu,
+        CONST.TWALL,
+        selected_integration,
+        molecular_differentials,
+    )
+    full_fh2BC = Maxwell[:, :, 0].copy()
+    E0_h = _atomic_grid_energy_nodes(
+        selected_integration, extra_bins_h, targeted_atomic_e0
+    )
+    native_E0_h = _atomic_grid_energy_nodes("center", extra_bins_h, np.array([]))
+
     # Determine optimized vr, vx grid for kinetic_h (atoms, A)
-    E0_h = np.unique(extra_bins_h) if len(extra_bins_h) > 0 else np.array([0.0])
     fctr_h = grid_fctr_h
     if GaugeH2 > 30.0:
         fctr_h = fctr_h * 30 / GaugeH2
@@ -404,10 +480,14 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
 
     nv_h = mesh_size_h
     kh_mesh = KineticMesh(
-        'h', mu, x, Ti, Te, n, PipeDia, jh=jh, E0=E0_h, nv=nv_h,
+        'h', mu, x, Ti, Te, n, PipeDia, jh=jh, E0=native_E0_h, nv=nv_h,
         fctr=fctr_h, ion_rate=ion_rate_option, cx_rate=cfg_h.cx_rate,
         simple_cx=coll_h.SIMPLE_CX,
     )
+    if selected_integration == "pchip":
+        kh_mesh.insert_radial_velocity_nodes(
+            np.sqrt(targeted_atomic_e0 / kh_mesh.Tnorm)
+        )
 
 
     # --- Initialize variables ---
@@ -429,20 +509,7 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
     fh2BC = np.zeros((kh2_mesh.vr.size,kh2_mesh.vx.size), float)
     DensM = 3.537e19*GaugeH2
     GammaxH2BC = 0.25*DensM*v0_bar
-    Tmaxwell = np.array([CONST.TWALL])
-    vx_shift = np.array([0.0])
-    Maxwell = create_shifted_maxwellian(
-        kh2_mesh.vr,
-        kh2_mesh.vx,
-        Tmaxwell,
-        vx_shift,
-        mu,
-        2,
-        kh2_mesh.Tnorm,
-        distribution_integration=selected_integration,
-    )
-    full_fh2BC = Maxwell[:,:,0].copy()
-    fh2BC[:,ipM] = full_fh2BC[:,ipM]
+    fh2BC[:, ipM] = full_fh2BC[:, ipM]
 
     # Compute NuLoss (Cs/LC)
     Cs_LC = np.zeros(LC.size)
@@ -484,7 +551,7 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
     # Compute mesh differentials
 
     vthM = np.sqrt(2*CONST.Q*kh2_mesh.Tnorm/(mu*CONST.H_MASS))
-    kh2_differentials = VSpace_Differentials(kh2_mesh.vr, kh2_mesh.vx)
+    kh2_differentials = molecular_differentials
 
     #NOTE Used in gammalim calculation, will be needed later
     vthA = np.sqrt(2*CONST.Q*kh_mesh.Tnorm/(mu*CONST.H_MASS))  # noqa: F841
@@ -539,7 +606,8 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
                          config=cfg_h, coll_config=coll_h,
                          return_gen0=return_gen0, return_all_generations=return_all_generations,
                          return_fH_gen0=return_fH_gen0,
-                         distribution_integration=selected_integration)
+                         distribution_integration=selected_integration,
+                         grid_spacing_policy=atomic_spacing_policy)
 
     kinetic_h2 = KineticH2(kh2_mesh, mu, vxiM, fh2BC, GammaxH2BC, NuLoss, SH2,
                             compute_h_source=True, ni_correct=True, truncate=truncate, max_gen=max_gen,
@@ -557,6 +625,8 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
     counter = 0
     EH_hist = np.array([0.0])
     SI_hist = np.array([0.0])
+    grid_evolution_diagnostics = []
+    remapping_compensation_diagnostics = []
     while True:
         # Iterates through solving fh and fh2 until they satisfy boltzmans equation
 
@@ -567,15 +637,13 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
 
         # interpolate fH data onto H2 mesh: fH -> fHM
         do_warn = 5e-3
-        fHM = interp_fvrvxx(
-            fH,
-            kh_mesh,
-            kh2_mesh,
-            do_warn=do_warn,
-            debug=interp_debug,
-            distribution_integration=selected_integration,
+        fHM, diagnostics = _coupled_velocity_remap(
+            fH, kh_mesh, kh2_mesh, selected_integration, do_warn, interp_debug
         )
-
+        remapping_compensation_diagnostics.extend(
+            {"iteration": counter, "transfer": "fH->fHM", **row}
+            for row in diagnostics
+        )
 
         # --- Run kinetic_h2 ---
 
@@ -585,25 +653,38 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
         nHP = kh2_results.nHP
         THP = kh2_results.THP
         nH2 = kh2_results.nH2
-
+        for spatial_index, x_value in enumerate(kh2_mesh.x):
+            diagnostic = assess_distribution_energy_resolution(
+                fH2[:, :, spatial_index],
+                kh2_mesh.vr,
+                kh2_mesh.vx,
+                kh2_differentials,
+                kh2_mesh.Tnorm,
+                E0_h[E0_h > 0.0],
+            )
+            grid_evolution_diagnostics.append({
+                "iteration": counter,
+                "x_index": spatial_index,
+                "x": float(x_value),
+                **diagnostic,
+            })
 
         # Interpolate H2 data onto H mesh: fH2 -> fH2A, fSH -> fSHA, nHP -> nHPA, THP -> THPA
         do_warn = 5.0E-3
-        fH2A = interp_fvrvxx(
-            fH2,
-            kh2_mesh,
-            kh_mesh,
-            do_warn=do_warn,
-            debug=interp_debug,
-            distribution_integration=selected_integration,
+        fH2A, diagnostics = _coupled_velocity_remap(
+            fH2, kh2_mesh, kh_mesh, selected_integration, do_warn, interp_debug
         )
-        fSHA = interp_fvrvxx(
-            kh2_results.fSH,
-            kh2_mesh,
-            kh_mesh,
-            do_warn=do_warn,
-            debug=interp_debug,
-            distribution_integration=selected_integration,
+        remapping_compensation_diagnostics.extend(
+            {"iteration": counter, "transfer": "fH2->fH2A", **row}
+            for row in diagnostics
+        )
+        fSHA, diagnostics = _coupled_velocity_remap(
+            kh2_results.fSH, kh2_mesh, kh_mesh,
+            selected_integration, do_warn, interp_debug,
+        )
+        remapping_compensation_diagnostics.extend(
+            {"iteration": counter, "transfer": "fSH->fSHA", **row}
+            for row in diagnostics
         )
 
         nHPA = np.interp(kh_mesh.x, kh2_mesh.x, nHP, left=0, right=0)
@@ -627,25 +708,25 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
         # Compute source integrals and the coupled wall particle balance
         SI = np.trapezoid(SpH2, kh2_mesh.x)
         SwallI = np.trapezoid(0.5*SideWallHM, kh2_mesh.x)
-        molecular_incoming_center = kinetic_h2.GammaxH2_incoming_center
-        molecular_outgoing_center_signed = kinetic_h2.GammaxH2_outgoing_center
-        if molecular_incoming_center < 0.0 or molecular_outgoing_center_signed > 0.0:
-            raise ValueError("Center-integrated molecular boundary flux has an unexpected sign")
-        molecular_outgoing_center = -molecular_outgoing_center_signed
-        atomic_outgoing_center = float(-kh_results.GammaxH[0])
-        if atomic_outgoing_center < 0.0:
-            raise ValueError("Center-integrated atomic outgoing flux has an unexpected sign")
+        molecular_incoming_flux = kinetic_h2.GammaxH2_incoming
+        molecular_outgoing_flux_signed = kinetic_h2.GammaxH2_outgoing
+        if molecular_incoming_flux < 0.0 or molecular_outgoing_flux_signed > 0.0:
+            raise ValueError("Selected-method molecular boundary flux has an unexpected sign")
+        molecular_outgoing_flux = -molecular_outgoing_flux_signed
+        atomic_outgoing_flux = float(-kh_results.GammaxH[0])
+        if atomic_outgoing_flux < 0.0:
+            raise ValueError("Selected-method atomic outgoing flux has an unexpected sign")
         particle_balance = coupled_wall_particle_balance(
-            molecular_incoming_center,
-            molecular_outgoing_center,
-            atomic_outgoing_center,
+            molecular_incoming_flux,
+            molecular_outgoing_flux,
+            atomic_outgoing_flux,
             SI,
             SwallI,
             GammaxH2BC,
         )
         molecular_flux_tolerance = 1e-12*max(
-            abs(molecular_incoming_center),
-            abs(molecular_outgoing_center),
+            abs(molecular_incoming_flux),
+            abs(molecular_outgoing_flux),
         )
         if not np.isclose(
             particle_balance["molecular_net_flux"],
@@ -654,7 +735,7 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
             atol=molecular_flux_tolerance,
         ):
             raise RuntimeError(
-                "Center-integrated molecular incoming minus outgoing flux does not "
+                "Selected-method molecular incoming minus outgoing flux does not "
                 "match kh2_results.GammaxH2[0]"
             )
         EH = particle_balance["EH"]
@@ -704,19 +785,29 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
     pchip_h2 = None
     pchip_h = None
     if selected_integration == "pchip":
-        pchip_h2 = _pchip_h2_final_moments(
-            kh2_results.fH2,
-            kh2_mesh,
-            mu,
-            np.sqrt(2*CONST.Q*kh2_mesh.Tnorm/(mu*CONST.H_MASS)),
-            kh2_differentials,
+        pchip_h2 = dict(
+            n=kh2_results.nH2,
+            Gammax=kh2_results.GammaxH2,
+            Vx=kh2_results.VxH2,
+            p=kh2_results.pH2,
+            TH=kh2_results.TH2,
+            pi_xx=kinetic_h2.Output.piH2_xx,
+            pi_yy=kinetic_h2.Output.piH2_yy,
+            pi_zz=kinetic_h2.Output.piH2_zz,
+            qx=kh2_results.qxH2,
+            qx_total=kh2_results.qxH2_total,
         )
-        pchip_h = _pchip_h_final_moments(
-            kh_results.fH,
-            kh_mesh,
-            mu,
-            np.sqrt(2*CONST.Q*kh_mesh.Tnorm/(mu*CONST.H_MASS)),
-            kh_differentials,
+        pchip_h = dict(
+            n=kh_results.nH,
+            Gammax=kh_results.GammaxH,
+            Vx=kh_results.VxH,
+            p=kh_results.pH,
+            TH=kh_results.TH,
+            pi_xx=kinetic_h.Output.piH_xx,
+            pi_yy=kinetic_h.Output.piH_yy,
+            pi_zz=kinetic_h.Output.piH_zz,
+            qx=kh_results.qxH,
+            qx_total=kh_results.qxH_total,
         )
 
     #NOTE Add gammaHLim
@@ -746,6 +837,67 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
     out_dir = Path('Results') / 'output' if File is None else Path(File)
     out_dir.mkdir(parents=True, exist_ok=True)
     print(prompt, "Saving files to", out_dir)
+    diagnostic_fields = (
+        "positive_energy_weight",
+        "energy_peak_log_bin_eV",
+        "energy_q10_eV",
+        "energy_q75_eV",
+        "energy_q90_eV",
+        "energy_width_q90_minus_q10_eV",
+        "selected_node_count",
+        "selected_nodes_in_q10_q90",
+        "nearest_log_distance_to_peak",
+        "nearest_log_distance_to_quantiles",
+    )
+    np.savez_compressed(
+        out_dir / "KN1D_remapping_compensation_diagnostics.npz",
+        selected_integration=np.asarray(selected_integration),
+        iteration=np.asarray([
+            row["iteration"] for row in remapping_compensation_diagnostics
+        ], dtype=int),
+        transfer=np.asarray([
+            row["transfer"] for row in remapping_compensation_diagnostics
+        ]),
+        plane=np.asarray([
+            row["plane"] for row in remapping_compensation_diagnostics
+        ], dtype=int),
+        status=np.asarray([
+            row["status"] for row in remapping_compensation_diagnostics
+        ]),
+        iterations=np.asarray([
+            row["iterations"] for row in remapping_compensation_diagnostics
+        ], dtype=int),
+        pchip_reconstructions=np.asarray([
+            row["pchip_reconstructions"] for row in remapping_compensation_diagnostics
+        ], dtype=int),
+        runtime_seconds=np.asarray([
+            row["runtime_seconds"] for row in remapping_compensation_diagnostics
+        ]),
+        normalization_factor=np.asarray([
+            row["normalization_factor"] for row in remapping_compensation_diagnostics
+        ]),
+        normalized_velocity_residual=np.asarray([
+            row["normalized_velocity_residual"] for row in remapping_compensation_diagnostics
+        ]),
+        normalized_energy_residual=np.asarray([
+            row["normalized_energy_residual"] for row in remapping_compensation_diagnostics
+        ]),
+    )
+    np.savez_compressed(
+        out_dir / "KN1D_atomic_grid_resolution.npz",
+        iteration=np.asarray([
+            row["iteration"] for row in grid_evolution_diagnostics
+        ], dtype=int),
+        x_index=np.asarray([
+            row["x_index"] for row in grid_evolution_diagnostics
+        ], dtype=int),
+        x=np.asarray([row["x"] for row in grid_evolution_diagnostics]),
+        selected_E0_nodes_eV=E0_h[E0_h > 0.0],
+        **{
+            field: np.asarray([row[field] for row in grid_evolution_diagnostics])
+            for field in diagnostic_fields
+        },
+    )
 
     # KN1D_input: raw user inputs + interpolated profiles on each mesh
     np.savez(out_dir / 'KN1D_input.npz',
@@ -755,7 +907,8 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
             xH2=kh2_mesh.x, TiM=kh2_mesh.Ti, TeM=kh2_mesh.Te, nM=kh2_mesh.ne,
             PipeDiaM=kh2_mesh.PipeDia, vxM=kh2_mesh.vx, vrM=kh2_mesh.vr, TnormM=kh2_mesh.Tnorm,
             xH=kh_mesh.x, TiA=kh_mesh.Ti, TeA=kh_mesh.Te, nA=kh_mesh.ne,
-            PipeDiaA=kh_mesh.PipeDia, vxA=kh_mesh.vx, vrA=kh_mesh.vr, TnormA=kh_mesh.Tnorm)
+            PipeDiaA=kh_mesh.PipeDia, vxA=kh_mesh.vx, vrA=kh_mesh.vr, TnormA=kh_mesh.Tnorm,
+            E0A=E0_h)
 
     # KN1D_mesh: snapshot of mesh state (mirrors IDL KN1D_mesh save set, used for restart/comparison)
     np.savez(out_dir / 'KN1D_mesh.npz',
@@ -763,7 +916,8 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
             Ti_s=Ti, Te_s=Te, n_s=n, vxi_s=vxi,
             LC_s=LC, PipeDia_s=PipeDia,
             xH2_s=kh2_mesh.x, vxM_s=kh2_mesh.vx, vrM_s=kh2_mesh.vr, TnormM_s=kh2_mesh.Tnorm,
-            xH_s=kh_mesh.x, vxA_s=kh_mesh.vx, vrA_s=kh_mesh.vr, TnormA_s=kh_mesh.Tnorm)
+            xH_s=kh_mesh.x, vxA_s=kh_mesh.vx, vrA_s=kh_mesh.vr, TnormA_s=kh_mesh.Tnorm,
+            E0A_s=E0_h)
 
     # KN1D_H2: full molecular output
     np.savez(out_dir / 'KN1D_H2.npz',

@@ -59,11 +59,20 @@ def test_energy_bins_are_inserted_at_their_normalized_speeds():
     _assert_generated_grid(vx, vr)
 
 
-def test_energy_bins_do_not_change_ion_temperature_normalization():
-    """Track the unresolved profile-only requirement, not established IDL behavior."""
-    _, _, tnorm = _build_velocity_grid(2, [1.0, 4.0], np.array([1.5, 2.5]))
+def test_positive_energy_bins_contribute_to_filtered_temperature_normalization():
+    ion_temperatures = np.array([1.0, 4.0])
+    energy_bins = np.array([1.5, 2.5])
+    temperature_limit = 3.0
+    samples = np.concatenate((ion_temperatures, energy_bins[energy_bins > 0.0]))
+    expected = np.mean(samples[samples < temperature_limit])
 
-    np.testing.assert_allclose(tnorm, 2.5, rtol=0.0, atol=8 * np.finfo(float).eps)
+    _, _, tnorm = _build_velocity_grid(
+        2, ion_temperatures, energy_bins, tmax=temperature_limit
+    )
+
+    np.testing.assert_allclose(
+        tnorm, expected, rtol=0.0, atol=8 * np.finfo(float).eps
+    )
 
 
 @pytest.mark.parametrize(

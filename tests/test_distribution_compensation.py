@@ -391,6 +391,8 @@ def test_pchip_compensation_attains_general_positive_distribution_targets(
     assert diagnostics.iterations <= 30
     assert diagnostics.pchip_reconstructions > 0
     assert diagnostics.used_center_seed is (use_center_seed is True)
+    assert diagnostics.forward_jacobians == 0
+    assert diagnostics.central_jacobians == diagnostics.iterations
     np.testing.assert_allclose(result["density"], expected["density"], rtol=2e-14)
     np.testing.assert_allclose(
         mass * vth * result["axial_flux"],
@@ -402,6 +404,107 @@ def test_pchip_compensation_attains_general_positive_distribution_targets(
         target_kinetic_energy,
         rtol=2e-9,
     )
+
+
+def _known_maxwellian_compensation_case():
+    vr, vx = _velocity_grid(nvr=8, limit=4.0)
+    differentials = VSpace_Differentials(vr, vx)
+    radial, axial = np.meshgrid(vr, vx, indexing="ij")
+    a, u = 0.7, 0.12
+    alpha, beta = 0.03, 0.02
+    base = np.exp(-a * (radial**2 + (axial-u)**2))
+    a_new = a - beta
+    u_new = (2.0*a*u + alpha) / (2.0*a_new)
+    target_shape = np.exp(-a_new * (radial**2 + (axial-u_new)**2))
+    target = integrate_distribution_moments(
+        target_shape,
+        vr,
+        vx,
+        ("density", "axial_flux", "total_random_energy"),
+        vdiff=differentials,
+        method="pchip",
+    )
+    mass, vth = 2.0, 1.0
+    target_momentum = mass*vth*target["axial_flux"]
+    target_energy = 0.5*mass*vth**2*target["total_random_energy"]
+    return (
+        vr, vx, differentials, base, (a, u), target,
+        mass, vth, target_momentum, target_energy,
+    )
+
+
+def test_maxwellian_compensation_uses_forward_jacobian_and_matches_central_moments():
+    (vr, vx, differentials, base, maxwellian_parameters, target,
+     mass, vth, target_momentum, target_energy) = _known_maxwellian_compensation_case()
+    forward, forward_diagnostics = compensate_distribution_pchip(
+        base, differentials, vr, vx, vth, mass, target["density"],
+        target_momentum, target_energy, maxwellian_parameters=maxwellian_parameters,
+    )
+    central, central_diagnostics = compensate_distribution_pchip(
+        base, differentials, vr, vx, vth, mass, target["density"],
+        target_momentum, target_energy,
+    )
+    assert forward_diagnostics.forward_jacobians == forward_diagnostics.iterations
+    assert forward_diagnostics.central_jacobians == 0
+    assert central_diagnostics.forward_jacobians == 0
+    assert central_diagnostics.central_jacobians == central_diagnostics.iterations
+    for distribution in (forward, central):
+        moments = integrate_distribution_moments(
+            distribution, vr, vx,
+            ("density", "axial_flux", "total_random_energy"),
+            vdiff=differentials, method="pchip",
+        )
+        np.testing.assert_allclose(moments["density"], target["density"], rtol=2e-14)
+        np.testing.assert_allclose(mass*vth*moments["axial_flux"], target_momentum, rtol=2e-8)
+        np.testing.assert_allclose(
+            0.5*mass*vth**2*moments["total_random_energy"], target_energy, rtol=2e-8
+        )
+
+    scale = 7.25
+    scaled, _ = compensate_distribution_pchip(
+        base, differentials, vr, vx, vth, mass, scale*target["density"],
+        scale*target_momentum, scale*target_energy,
+        maxwellian_parameters=maxwellian_parameters,
+    )
+    np.testing.assert_allclose(scaled, scale*forward, rtol=3e-13, atol=1e-15)
+
+
+@pytest.mark.parametrize("fallback_kind", ("ill_conditioned", "line_search"))
+def test_maxwellian_jacobian_uses_central_fallback(monkeypatch, fallback_kind):
+    (vr, vx, differentials, base, maxwellian_parameters, target,
+     mass, vth, target_momentum, target_energy) = _known_maxwellian_compensation_case()
+    if fallback_kind == "ill_conditioned":
+        original_condition = np.linalg.cond
+        calls = 0
+
+        def condition(matrix):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return np.inf
+            return original_condition(matrix)
+
+        monkeypatch.setattr(np.linalg, "cond", condition)
+    else:
+        original_solve = np.linalg.solve
+        calls = 0
+
+        def solve(matrix, rhs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return np.zeros_like(rhs)
+            return original_solve(matrix, rhs)
+
+        monkeypatch.setattr(np.linalg, "solve", solve)
+
+    _, diagnostics = compensate_distribution_pchip(
+        base, differentials, vr, vx, vth, mass, target["density"],
+        target_momentum, target_energy, maxwellian_parameters=maxwellian_parameters,
+    )
+    assert diagnostics.forward_jacobians >= 1
+    assert diagnostics.central_jacobians >= 1
+    assert diagnostics.jacobian_fallbacks >= 1
 
 
 def test_pchip_compensation_returns_already_correct_distribution_unchanged():

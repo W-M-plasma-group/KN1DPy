@@ -1,3 +1,4 @@
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -7,6 +8,7 @@ from KN1DPy.kinetic_h import CollisionType as HCollisionType
 from KN1DPy.kinetic_h import KineticH
 from KN1DPy.kinetic_h2 import KineticH2
 from KN1DPy.kinetic_mesh import KineticMesh
+from KN1DPy.kn1d import kn1d
 from KN1DPy.make_dvr_dvx import VSpace_Differentials
 
 
@@ -41,6 +43,8 @@ def _build_solver(solver_name, x, nu, source_strength):
         solver.vth = 1.0
         solver.dvr_vol = differentials.dvr_vol
         solver.dvx = differentials.dvx
+        solver.vdiff = differentials
+        solver.distribution_integration = "center"
         solver.COLLISIONS = no_collisions_h
         solver.original_H2_H_EL = False
         solver.Internal = SimpleNamespace(
@@ -71,6 +75,8 @@ def _build_solver(solver_name, x, nu, source_strength):
     solver.vth = 1.0
     solver.dvr_vol = differentials.dvr_vol
     solver.dvx = differentials.dvx
+    solver.vdiff = differentials
+    solver.distribution_integration = "center"
     solver.COLLISIONS = no_collisions_h2
     solver.original_H2_H_EL = False
     # H2's outer loop only tests convergence when this flag is enabled. Keep
@@ -125,6 +131,29 @@ def _build_solver(solver_name, x, nu, source_strength):
             )[0]
 
     return solver, incoming, boundary, run
+
+
+def test_velocity_differentials_string_uses_existing_index_ranges():
+    text = str(VSpace_Differentials(VR, VX))
+    assert "pos index range: 2, 3" in text
+    assert "neg index range: 0, 1" in text
+
+
+def test_h2_side_wall_source_is_written_to_each_spatial_plane():
+    solver = KineticH2.__new__(KineticH2)
+    solver.nvr, solver.nvx, solver.nx = 2, 4, 3
+    solver.Internal = SimpleNamespace(fw_hat=np.ones((2, 4)))
+    solver.dvr_vol = np.array([0.5, 1.5])
+    solver.dvx = np.ones(4)
+    solver.vdiff = VSpace_Differentials(VR, VX)
+    solver._debrief_msg = lambda *_args: None
+    fH2G = np.ones((2, 4, 3))
+    gamma_wall = np.zeros_like(fH2G)
+    gamma_wall[:, :, 1] = 2.0
+    actual = solver._compute_swall(fH2G, gamma_wall)
+    assert np.count_nonzero(actual[:, :, 0]) == 0
+    assert np.all(actual[:, :, 1] == actual[0, 0, 1])
+    assert np.count_nonzero(actual[:, :, 2]) == 0
 
 
 def _exact_transport(x, velocity, boundary_value, source, nu, inflow_x):
@@ -225,6 +254,54 @@ def test_spacing_guard_symmetric_loss_boundary_and_zero_loss(solver_name):
     loss[:, :, :] = 2.02
     with pytest.raises(Exception, match="x mesh spacing is too large"):
         solver._test_grid_spacing(loss)
+
+
+def test_atomic_spacing_warn_policy_is_explicit_and_compact():
+    x = np.array([0.0, 0.5, 1.5])
+    solver, _, _, _ = _build_solver("H", x, 0.0, 0.0)
+    solver.grid_spacing_policy = "warn"
+    solver.grid_spacing_history = []
+    loss = np.full((VR.size, VX.size, x.size), 2.02)
+    with pytest.warns(RuntimeWarning, match="1/2 intervals") as captured:
+        solver._test_grid_spacing(loss)
+        solver._test_grid_spacing(loss)
+    assert len(captured) == 1
+    assert len(solver.grid_spacing_history) == 2
+    assert solver.grid_spacing_history[0]["violating_intervals"] == [1]
+    assert solver.grid_spacing_history[0]["max_ratio"] == pytest.approx(1.01)
+
+
+def test_public_spacing_warning_policy_is_explicit_for_center(monkeypatch):
+    import importlib
+
+    kn1d_module = importlib.import_module("KN1DPy.kn1d")
+    x = np.array([0.0, 1.0])
+    config_path = Path(__file__).resolve().parents[2] / "config.toml"
+    mesh_reached = []
+
+    def stop_at_mesh(*args, **kwargs):
+        mesh_reached.append(True)
+        raise RuntimeError("mesh construction reached")
+
+    monkeypatch.setattr(kn1d_module, "KineticMesh", stop_at_mesh)
+    with pytest.raises(RuntimeError, match="mesh construction reached"):
+        kn1d(
+            x=x,
+            xlimiter=1.0,
+            xsep=0.5,
+            GaugeH2=0.0,
+            mu=2,
+            Ti=np.ones_like(x),
+            Te=np.ones_like(x),
+            n=np.ones_like(x),
+            vxi=np.zeros_like(x),
+            LC=np.ones_like(x),
+            PipeDia=np.zeros_like(x),
+            config_path=str(config_path),
+            distribution_integration="center",
+            atomic_spacing_policy="warn",
+        )
+    assert mesh_reached == [True]
 
 
 def test_constant_source_and_combined_source_loss_match_analytic_transport():

@@ -7,6 +7,7 @@ from .common import constants as CONST
 from .distribution_integration import (
     integrate_center_distribution,
     integrate_distribution_moments,
+    integrate_half_space_flux,
     normalize_incoming_boundary,
     total_kinetic_energy_flux,
     validate_distribution_integration_method,
@@ -18,7 +19,7 @@ from .common.Kinetic_H2 import (
     Kinetic_H2_Internal,
     Kinetic_H2_Output,
 )
-from .create_shifted_maxwellian import create_shifted_maxwellian
+from .create_shifted_maxwellian import PchipMaxwellianCache, create_shifted_maxwellian
 from .kinetic_mesh import KineticMesh
 from .make_dvr_dvx import VSpace_Differentials
 from .rates.janev.sigma_cx_hh import sigma_cx_hh
@@ -260,6 +261,7 @@ class KineticH2:
         self.distribution_integration = validate_distribution_integration_method(
             self.distribution_integration
         )
+        self._pchip_maxwellian_cache = PchipMaxwellianCache()
         self.effective_distribution_integration = self.distribution_integration
         self.GammaxH2BC = GammaxH2BC
         self.NuLoss = NuLoss
@@ -324,15 +326,16 @@ class KineticH2:
         Parameters
         ----------
             fH : ndarray, default=None
-                3D array, atomic distribution function. If None, H-H2 collisions are not computed
-            SH2 : ndarray, defualt=None
-                Source profile of wall-temperature H2 molecules (m^-3 s^-1). If None, zero array is used
-            fH2 : ndarray, defualt=None
-                3D array, molecular distribution function. If None, zero array is used
-            nHP : ndarray, defualt=None
-                Molecular ion density profile (m^-3). If None, zero array is used
-            THP : ndarray, defualt=None
-                Molecular ion temperature profile (m^-3). If None, array of 3.0 used
+                Atomic distribution on (vr, vx, x), shape (nvr, nvx, nx).
+                None supplies zeros and disables H-H2 elastic collisions.
+            SH2 : ndarray, default=None
+                Wall-temperature H2 source profile (m^-3 s^-1); None supplies zeros.
+            fH2 : ndarray, default=None
+                Molecular distribution on (vr, vx, x); None supplies zeros.
+            nHP : ndarray, default=None
+                Molecular-ion density profile (m^-3); None supplies zeros.
+            THP : ndarray, default=None
+                Molecular-ion temperature profile (eV); None supplies 3 eV.
 
         Returns
         -------
@@ -342,8 +345,8 @@ class KineticH2:
                 3D array, molecular distribution function.
             nHP : ndarray, defualt=None
                 Molecular ion density profile (m^-3).
-            THP : ndarray, defualt=None
-                Molecular ion temperature profile (m^-3).
+            THP : ndarray
+                Molecular-ion temperature profile (eV).
             nH2 : ndarray
                 Molecular density profile (m^-3)
             GammaxH2 : ndarray
@@ -393,7 +396,7 @@ class KineticH2:
         # --- Initialize Inputs ---
 
         if fH is None:
-            fH = np.arange((nvr,nvx,nx))
+            fH = np.zeros((nvr, nvx, nx))
         if fH2 is None:
             fH2 = np.zeros((nvr,nvx,nx))
         if SH2 is None:
@@ -531,7 +534,7 @@ class KineticH2:
 
             # Set total molecular neutral distribution function to first flight generation
             fH2 = np.copy(fH2G)
-            nH2 = NH2G[:,0]
+            nH2 = NH2G[:,0].copy()
 
 
             # --- Iterative Generations ---
@@ -565,7 +568,7 @@ class KineticH2:
         Beta_CX_sum += Beta_CX
 
         # Update MH2_*_sum using last generation
-        m_vals = self._compute_mh_values(fH2G, NH2G[:,igen])
+        m_vals = self._compute_mh_values(fH2G, NH2G[:,igen], generation=igen)
         m_sums.H2_H += m_vals.H2_H
         m_sums.H2_P += m_vals.H2_P
         m_sums.H2_H2 += m_vals.H2_H2
@@ -614,7 +617,7 @@ class KineticH2:
             Beta_CX_sum += Beta_CX
 
             # Elastic collision maxwellians
-            m_vals = self._compute_mh_values(fH2G, NH2G[:,igen-1])
+            m_vals = self._compute_mh_values(fH2G, NH2G[:,igen-1], generation=igen-1)
             m_sums.H2_H += m_vals.H2_H
             m_sums.H2_P += m_vals.H2_P
             m_sums.H2_H2 += m_vals.H2_H2
@@ -634,9 +637,17 @@ class KineticH2:
                 )["density"]
 
 
-            # Add result to total neutral distribution function
+            # Reintegrate the sum for PCHIP: nonlinear reconstruction is not additive.
             fH2 += fH2G
-            nH2 += NH2G[:,igen]
+            if self.distribution_integration == "pchip":
+                for k in range(nx):
+                    nH2[k] = integrate_distribution_moments(
+                        fH2[:,:,k], self.mesh.vr, self.mesh.vx, ("density",),
+                        dvr_vol=self.dvr_vol, dvx=self.dvx,
+                        vdiff=self.vdiff, method=self.distribution_integration,
+                    )["density"]
+            else:
+                nH2 += NH2G[:,igen]
 
             # Compute 'generation error': Delta_nH2G=max(NH2G(*,igen)/max(nH2))
             # and decide if another generation should be computed
@@ -654,45 +665,27 @@ class KineticH2:
         Computes results of the iteration scheme
         '''
 
-        # Compute H2 density profile
         nH2 = np.zeros(self.nx)
-        for k in range(self.nx): #NOTE Preserve the original density summation before flux calculation
-            nH2[k] = integrate_distribution_moments(
-                fH2[:,:,k], self.mesh.vr, self.mesh.vx, ("density",),
-                dvr_vol=self.dvr_vol, dvx=self.dvx,
-                vdiff=self.vdiff, method=self.distribution_integration,
-            )["density"]
-
-        # GammaxH2 - particle flux in x direction
         GammaxH2 = np.zeros(self.nx)
-        for k in range(self.nx):
-            GammaxH2[k] = self.vth*integrate_distribution_moments(
-                fH2[:,:,k], self.mesh.vr, self.mesh.vx, ("axial_flux",),
-                dvr_vol=self.dvr_vol, dvx=self.dvx,
-                vdiff=self.vdiff, method=self.distribution_integration,
-            )["axial_flux"]
-
-        # VxH2 - x velocity
-        VxH2 = GammaxH2 / nH2
-        VxH2_vth = VxH2 / self.vth
-
-        # Magnitude of random velocity at each mesh point
-        # vr2vx2_ran.shape = (self.nvr, self.nvx, self.nx)
-        # vr2vx2_ran[i,j,k] = vr[i]**2 + (vx[j] - VxH2[k])**2
-        vr2vx2_ran = self.mesh.vr[:,None,None]**2 + (self.mesh.vx[None,:,None] - VxH2_vth[None,None,:])**2
-
-        # pH2 - pressure
         pH2 = np.zeros(self.nx)
-        pH2_coef = (2*self.mu*CONST.H_MASS)*(self.vth**2) / (3*CONST.Q)
-        for k in range(0, self.nx):
-            pH2[k] = integrate_distribution_moments(
+        pH2_coef = 2*self.mu*CONST.H_MASS*self.vth**2/(3*CONST.Q)
+        for k in range(self.nx):
+            moments = integrate_distribution_moments(
                 fH2[:,:,k], self.mesh.vr, self.mesh.vx,
-                ("total_random_energy",),
+                ("density", "axial_flux", "total_random_energy"),
                 dvr_vol=self.dvr_vol, dvx=self.dvx,
-                reference_velocity=VxH2_vth[k],
-                vdiff=self.vdiff, method=self.distribution_integration,
-            )["total_random_energy"]
-        pH2 *= pH2_coef
+                reference_velocity=None, vdiff=self.vdiff,
+                method=self.distribution_integration,
+            )
+            nH2[k] = moments["density"]
+            GammaxH2[k] = self.vth*moments["axial_flux"]
+            pH2[k] = pH2_coef*moments["total_random_energy"]
+
+        VxH2 = GammaxH2/nH2
+        VxH2_vth = VxH2/self.vth
+        vr2vx2_ran = self.mesh.vr[:,None,None]**2 + (
+            self.mesh.vx[None,:,None]-VxH2_vth[None,None,:]
+        )**2
 
         #TH2 - temperature
         TH2 = pH2/nH2
@@ -719,6 +712,8 @@ class KineticH2:
 
         dvr_vol, dvx = self.dvr_vol, self.dvx
         vx, vr = self.mesh.vx, self.mesh.vr
+        method = getattr(self, "distribution_integration", "center")
+        vdiff = getattr(self, "vdiff", None)
 
         # --- Recompute Results from end of iteration ---
 
@@ -729,30 +724,23 @@ class KineticH2:
 
         VxH2_vth = VxH2 / self.vth
 
-        # piH2_xx, piH2_yy, piH2_zz
-        piH_coef = 2*(self.mu*CONST.H_MASS)*(self.vth**2) / CONST.Q
+        # piH2_xx, piH2_yy, piH2_zz, and qxH2 share one reconstruction per slice.
+        piH_coef = 2*self.mu*CONST.H_MASS*self.vth**2/CONST.Q
+        qxH2 = np.zeros(self.nx)
+        qxH2_coef = self.mu*CONST.H_MASS*self.vth**3
         for k in range(self.nx):
-            stress_moments = integrate_distribution_moments(
-                fH2[:,:,k], vr, vx, ("axial_second_centered", "radial_second"),
+            moments = integrate_distribution_moments(
+                fH2[:,:,k], vr, vx,
+                ("axial_second_centered", "radial_second", "axial_energy_flux"),
                 dvr_vol=dvr_vol, dvx=dvx, reference_velocity=VxH2_vth[k],
                 vdiff=self.vdiff, method=self.distribution_integration,
             )
-            self.Output.piH2_xx[k] = stress_moments["axial_second_centered"]
-            self.Output.piH2_yy[k] = stress_moments["radial_second"]
-        self.Output.piH2_xx = piH_coef*self.Output.piH2_xx - pH2
-        self.Output.piH2_yy = 0.5*piH_coef*self.Output.piH2_yy - pH2
+            self.Output.piH2_xx[k] = moments["axial_second_centered"]
+            self.Output.piH2_yy[k] = moments["radial_second"]
+            qxH2[k] = qxH2_coef*moments["axial_energy_flux"]
+        self.Output.piH2_xx = piH_coef*self.Output.piH2_xx-pH2
+        self.Output.piH2_yy = 0.5*piH_coef*self.Output.piH2_yy-pH2
         self.Output.piH2_zz = np.copy(self.Output.piH2_yy)
-
-        # qxH2
-        qxH2 = np.zeros(self.nx)
-        qxH2_coef = 0.5*(2*self.mu*CONST.H_MASS)*(self.vth**3)
-        for k in range(0, self.nx):
-            qxH2[k] = integrate_distribution_moments(
-                fH2[:,:,k], vr, vx, ("axial_energy_flux",),
-                dvr_vol=dvr_vol, dvx=dvx, reference_velocity=VxH2_vth[k],
-                vdiff=self.vdiff, method=self.distribution_integration,
-            )["axial_energy_flux"]
-        qxH2 *= qxH2_coef
 
         # C = RHS of Boltzman equation for total fH2
         Sloss = np.zeros(self.nx)
@@ -807,21 +795,19 @@ class KineticH2:
         QH2_total = QH2 + RxH2*VxH2 - 0.5*(2*self.mu*CONST.H_MASS)*(Sloss - SH2)*VxH2*VxH2
 
         # Albedo
-        gammax_plus = self.vth*integrate_distribution_moments(
-            fH2[:,:,0], vr, vx, ("axial_flux",),
-            dvr_vol=dvr_vol, dvx=dvx, axial_indices=vx > 0,
-            vdiff=self.vdiff, method=self.distribution_integration,
-        )["axial_flux"]
-        gammax_minus = self.vth*integrate_distribution_moments(
-            fH2[:,:,0], vr, vx, ("axial_flux",),
-            dvr_vol=dvr_vol, dvx=dvx, axial_indices=vx < 0,
-            vdiff=self.vdiff, method=self.distribution_integration,
-        )["axial_flux"]
-        self.GammaxH2_incoming_center = float(gammax_plus)
-        self.GammaxH2_outgoing_center = float(gammax_minus)
+        gammax_incoming = self.vth*integrate_half_space_flux(
+            fH2[:,:,0], vr, vx, positive=True, vdiff=vdiff,
+            method=method, dvr_vol=dvr_vol, dvx=dvx,
+        )
+        gammax_outgoing = self.vth*integrate_half_space_flux(
+            fH2[:,:,0], vr, vx, positive=False, vdiff=vdiff,
+            method=method, dvr_vol=dvr_vol, dvx=dvx,
+        )
+        self.GammaxH2_incoming = float(gammax_incoming)
+        self.GammaxH2_outgoing = float(gammax_outgoing)
         AlbedoH2 = 0.0
-        if np.abs(gammax_plus) > 0:
-            AlbedoH2 = -gammax_minus/gammax_plus
+        if np.abs(gammax_incoming) > 0:
+            AlbedoH2 = -gammax_outgoing/gammax_incoming
 
 
         # --- Compute H Source ---
@@ -856,7 +842,12 @@ class KineticH2:
         VxH2 = np.zeros(nx)
         if self.COLLISIONS.H2_P_EL or self.COLLISIONS.H2_H_EL or self.COLLISIONS.H2_H2_EL:
             for k in range(nx):
-                VxH2[k] = self.vth*np.sum(self.dvr_vol*(fH2[:,:,k] @ (self.mesh.vx*self.dvx))) / nH2[k]
+                moments = integrate_distribution_moments(
+                    fH2[:,:,k], self.mesh.vr, self.mesh.vx, ("axial_flux",),
+                    dvr_vol=self.dvr_vol, dvx=self.dvx, vdiff=self.vdiff,
+                    method=self.distribution_integration,
+                )
+                VxH2[k] = self.vth*moments["axial_flux"]/nH2[k]
 
         # compute Omega_H2_P for present fH2 and Alpha_H2_P if H2_P elastic collisions are included
         if self.COLLISIONS.H2_P_EL:
@@ -883,16 +874,36 @@ class KineticH2:
             self._debrief_msg('Computing Omega_H2_H2', 1)
 
             Wperp_paraH2 = np.zeros(nx)
-            vr2_2vx_ran2 = np.zeros((nvr,nvx))
-            if np.sum(self.Internal.MH2_H2_sum) < 0:
-                for k in range(nx):
-                    # vr2vx2_ran2[i,j] = vr[i]**2 + 2*(vx[j] - VxH2[k])**2
-                    vr2_2vx_ran2 = self.mesh.vr[:,None]**2 - 2*(self.mesh.vx[None,:] - VxH2[k])**2
-                    Wperp_paraH2[k] = np.sum(self.dvr_vol*((vr2_2vx_ran2*fH2[:,:,k]) @ self.dvx))/nH2[k]
+            if self.distribution_integration == "center":
+                if np.sum(self.Internal.MH2_H2_sum) < 0:
+                    for k in range(nx):
+                        vr2_2vx_ran2 = self.mesh.vr[:,None]**2 - 2*(self.mesh.vx[None,:]-VxH2[k])**2
+                        Wperp_paraH2[k] = np.sum(
+                            self.dvr_vol*((vr2_2vx_ran2*fH2[:,:,k]) @ self.dvx)
+                        )/nH2[k]
+                else:
+                    for k in range(nx):
+                        M_fH2 = self.Internal.MH2_H2_sum[:,:,k]-fH2[:,:,k]
+                        Wperp_paraH2[k] = -np.sum(
+                            self.dvr_vol*((self.vr2_2vx2_2D*M_fH2) @ self.dvx)
+                        )/nH2[k]
             else:
                 for k in range(nx):
-                    M_fH2 = self.Internal.MH2_H2_sum[:,:,k] - fH2[:,:,k]
-                    Wperp_paraH2[k] = -np.sum(self.dvr_vol*((self.vr2_2vx2_2D*M_fH2) @ self.dvx))/nH2[k]
+                    moment_distribution = fH2[:,:,k]
+                    sign = 1.0
+                    if np.sum(self.Internal.MH2_H2_sum) >= 0:
+                        moment_distribution = self.Internal.MH2_H2_sum[:,:,k]-moment_distribution
+                        sign = -1.0
+                    moments = integrate_distribution_moments(
+                        moment_distribution, self.mesh.vr, self.mesh.vx,
+                        ("radial_second", "axial_second_centered"),
+                        dvr_vol=self.dvr_vol, dvx=self.dvx,
+                        reference_velocity=VxH2[k]/self.vth,
+                        vdiff=self.vdiff, method=self.distribution_integration,
+                    )
+                    Wperp_paraH2[k] = sign*(
+                        moments["radial_second"]-2*moments["axial_second_centered"]
+                    )/nH2[k]
 
             for k in range(nx):
                 Work = fH2[:,:,k].reshape((nvr*nvx), order='F')
@@ -968,7 +979,7 @@ class KineticH2:
             self._debrief_msg('Computing Swall', 1)
 
             for k in range(0, self.nx):
-                Swall[:,:k] = self.Internal.fw_hat*np.sum(self.dvr_vol*((gamma_wall[:,:,k]*fH2G[:,:,k]) @ self.dvx))
+                Swall[:,:,k] = self.Internal.fw_hat*np.sum(self.dvr_vol*((gamma_wall[:,:,k]*fH2G[:,:,k]) @ self.dvx))
 
         return Swall
 
@@ -998,7 +1009,7 @@ class KineticH2:
         return Beta_CX
 
 
-    def _compute_mh_values(self, fH2G, nH):
+    def _compute_mh_values(self, fH2G, nH, generation=0):
         '''
         Compute collision distributions using Eqs. (2.6)-(2.8)
         '''
@@ -1010,18 +1021,28 @@ class KineticH2:
         TH2G = np.zeros(self.nx)
         if self.COLLISIONS.H2_H2_EL or self.COLLISIONS.H2_P_EL or self.COLLISIONS.H2_H_EL:
 
-            # Compute VxH2G, TH2G
-            for k in range(0, self.nx):
-                VxH2G[k] = self.vth*np.sum(self.dvr_vol*(fH2G[:,:,k] @ (self.mesh.vx * self.dvx))) / nH[k]
-                vr2vx2_ran2 = self.mesh.vr[:, None]**2 + (self.mesh.vx[None, :] - VxH2G[k]/self.vth)**2
-                TH2G[k] = (2*self.mu*CONST.H_MASS)*(self.vth**2)*np.sum(self.dvr_vol*((vr2vx2_ran2*fH2G[:,:,k]) @ self.dvx)) / (3*CONST.Q*nH[k])
+            # Compute VxH2G, TH2G from one selected-method grouped moment evaluation.
+            for k in range(self.nx):
+                moments = integrate_distribution_moments(
+                    fH2G[:,:,k], self.mesh.vr, self.mesh.vx,
+                    ("density", "axial_flux", "total_random_energy"),
+                    dvr_vol=self.dvr_vol, dvx=self.dvx,
+                    vdiff=self.vdiff, method=self.distribution_integration,
+                    reference_velocity=None,
+                )
+                density = moments["density"]
+                VxH2G[k] = self.vth*moments["axial_flux"]/density
+                TH2G[k] = (
+                    2*self.mu*CONST.H_MASS*self.vth**2
+                    *moments["total_random_energy"]/(3*CONST.Q*density)
+                )
 
             if self.COLLISIONS.H2_H2_EL:
 
                 self._debrief_msg('Computing MH2_H2', 1)
 
                 # Compute MH2_H2
-                Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, TH2G, VxH2G, self.mu, 2, self.mesh.Tnorm, distribution_integration=self.distribution_integration)
+                Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, TH2G, VxH2G, self.mu, 2, self.mesh.Tnorm, distribution_integration=self.distribution_integration, vdiff=self.vdiff, compensation_cache=self._pchip_maxwellian_cache, compensation_context=f"H2.mh.g{generation}.H2_H2", cache_solution=False)
                 MH2_H2 = Maxwell*nH
 
             if self.COLLISIONS.H2_P_EL:
@@ -1031,7 +1052,7 @@ class KineticH2:
                 # Compute MH2_P
                 vx_shift = (2*VxH2G + self.vxi) / 3
                 Tmaxwell = TH2G + (4/9)*(self.mesh.Ti - TH2G + ((self.mu*CONST.H_MASS*(self.vxi - VxH2G)**2) / (6*CONST.Q)))
-                Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, Tmaxwell, vx_shift, self.mu, 2, self.mesh.Tnorm, distribution_integration=self.distribution_integration)
+                Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, Tmaxwell, vx_shift, self.mu, 2, self.mesh.Tnorm, distribution_integration=self.distribution_integration, vdiff=self.vdiff, compensation_cache=self._pchip_maxwellian_cache, compensation_context=f"H2.mh.g{generation}.H2_P", cache_solution=False)
                 MH2_P = Maxwell*nH
 
             if self.COLLISIONS.H2_H_EL:
@@ -1041,7 +1062,7 @@ class KineticH2:
                 #Compute MH2_H
                 vx_shift = (2*VxH2G + self.H_Moments.VxH) / 3
                 Tmaxwell = TH2G + (4/9)*(self.H_Moments.TH - TH2G + ((self.mu*CONST.H_MASS*(self.H_Moments.VxH - VxH2G)**2) / (6*CONST.Q)))
-                Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, Tmaxwell, vx_shift, self.mu, 2, self.mesh.Tnorm, distribution_integration=self.distribution_integration)
+                Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, Tmaxwell, vx_shift, self.mu, 2, self.mesh.Tnorm, distribution_integration=self.distribution_integration, vdiff=self.vdiff, compensation_cache=self._pchip_maxwellian_cache, compensation_context=f"H2.mh.g{generation}.H2_H", cache_solution=False)
                 MH2_H = Maxwell*nH
 
         return CollisionType(MH2_H2, MH2_P, MH2_H)
@@ -1154,7 +1175,12 @@ class KineticH2:
                 SFCn[:,:,:,ii] = np.exp(np.maximum(arg, -80))
 
             for k in range(nx):
-                SFCn[:,:,k,ii] = SFCn[:,:,k,ii] / integrate_center_distribution(SFCn[:,:,k,ii], self.dvr_vol, self.dvx)
+                normalization = integrate_distribution_moments(
+                    SFCn[:,:,k,ii], self.mesh.vr, self.mesh.vx, ("density",),
+                    dvr_vol=self.dvr_vol, dvx=self.dvx,
+                    vdiff=self.vdiff, method=self.distribution_integration,
+                )["density"]
+                SFCn[:,:,k,ii] /= normalization
 
 
         if self.compute_errors:
@@ -1162,11 +1188,13 @@ class KineticH2:
             # Test: The average speed of a non-shifted maxwellian should be 2*Vth*sqrt(Ti(x)/Tnorm)/sqrt(!pi)
             TFC = np.min(Eave[0,:]) + ((np.max(Eave[0,:]) - np.min(Eave[0,:]))*np.arange(0, nx) / (nx - 1))
             vx_shift = np.zeros_like(TFC)
-            Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, TFC, vx_shift, self.mu, 1, self.mesh.Tnorm, distribution_integration=self.distribution_integration)
-            vbar_test = self.vth*np.sqrt(self.Internal.vr2vx2[:,:,0])
-
+            Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, TFC, vx_shift, self.mu, 1, self.mesh.Tnorm, distribution_integration=self.distribution_integration, vdiff=self.vdiff, compensation_cache=self._pchip_maxwellian_cache, compensation_context="H2.source_fc_error")
             for k in range(nx):
-                vbar = integrate_center_distribution(vbar_test*Maxwell[:,:,k], self.dvr_vol, self.dvx)
+                vbar = self.vth*integrate_distribution_moments(
+                    Maxwell[:,:,k], self.mesh.vr, self.mesh.vx, ("speed",),
+                    dvr_vol=self.dvr_vol, dvx=self.dvx,
+                    vdiff=self.vdiff, method=self.distribution_integration,
+                )["speed"]
                 vbar_exact = 2*self.vth*np.sqrt(TFC[k] / self.mesh.Tnorm) / np.sqrt(np.pi)
                 self.Errors.vbar_error[k] = np.abs(vbar - vbar_exact) / vbar_exact
             self._debrief_msg('Maximum Vbar error over FC energy range = '+sval(np.max(self.Errors.vbar_error)), 0)
@@ -1425,7 +1453,7 @@ class KineticH2:
             self._debrief_msg('Computing fw_hat', 1)
             vx_shift = np.array([0.0])
             Tmaxwell = np.array([CONST.TWALL])
-            _maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, Tmaxwell, vx_shift, self.mu, 2, self.mesh.Tnorm, distribution_integration=self.distribution_integration)
+            _maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, Tmaxwell, vx_shift, self.mu, 2, self.mesh.Tnorm, distribution_integration=self.distribution_integration, vdiff=self.vdiff, compensation_cache=self._pchip_maxwellian_cache, compensation_context="H2.wall")
             self.Internal.fw_hat = _maxwell[:,:,0]
 
         return
@@ -1437,7 +1465,7 @@ class KineticH2:
         '''
 
         self._debrief_msg('Computing fi_hat', 1)
-        self.Internal.fi_hat = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, self.mesh.Ti, self.vxi, self.mu, 1, self.mesh.Tnorm, distribution_integration=self.distribution_integration)
+        self.Internal.fi_hat = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, self.mesh.Ti, self.vxi, self.mu, 1, self.mesh.Tnorm, distribution_integration=self.distribution_integration, vdiff=self.vdiff, compensation_cache=self._pchip_maxwellian_cache, compensation_context="H2.init_protons")
 
         return
 
@@ -1749,7 +1777,7 @@ class KineticH2:
         self._debrief_msg('Computing Alpha_CX', 1)
 
         # Set Maxwellian Molecular Ion Distribution Function (assumed to be drifting with ion velocity, vxi)
-        self.Internal.fHp_hat = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, THP, self.vxi, self.mu, 2, self.mesh.Tnorm, distribution_integration=self.distribution_integration)
+        self.Internal.fHp_hat = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, THP, self.vxi, self.mu, 2, self.mesh.Tnorm, distribution_integration=self.distribution_integration, vdiff=self.vdiff, compensation_cache=self._pchip_maxwellian_cache, compensation_context="H2.alpha_cx")
 
         if self.COLLISIONS.SIMPLE_CX:
             # Option (B) : Use Maxwellian weighted <sigma v>

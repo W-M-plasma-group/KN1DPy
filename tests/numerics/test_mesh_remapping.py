@@ -1,3 +1,6 @@
+import ast
+import importlib
+import inspect
 from math import erf, exp, pi, sqrt
 from types import SimpleNamespace
 
@@ -5,8 +8,14 @@ import numpy as np
 import pytest
 
 from KN1DPy.common import constants as CONST
+from KN1DPy.create_shifted_maxwellian import PchipCompensationDiagnostics
 from KN1DPy.distribution_integration import integrate_distribution_moments
-from KN1DPy.interp_fvrvxx import _raw_velocity_projection, interp_fvrvxx
+from KN1DPy.interp_fvrvxx import (
+    _pchip_compensation_status,
+    _raw_pchip_velocity_projection,
+    _raw_velocity_projection,
+    interp_fvrvxx,
+)
 from KN1DPy.kinetic_h2 import KineticH2
 from KN1DPy.make_dvr_dvx import VSpace_Differentials
 from KN1DPy.utils import interp_1d
@@ -394,9 +403,176 @@ def test_raw_projection_default_is_pi_and_legacy_option_is_two_pi():
     np.testing.assert_allclose(legacy, 2.0*corrected, rtol=32*np.finfo(float).eps, atol=0.0)
 
 
-def test_correct_zero_disables_public_projection():
+def test_correct_false_returns_spatially_interpolated_raw_projection():
+    source_x = np.array([0.0, 1.0])
+    destination_x = np.array([0.0, 0.5, 1.0])
+    source, _ = _mesh(4, 2.0, 4.0e4, 4.0e4, source_x)
+    destination = SimpleNamespace(
+        vr=source.vr, vx=source.vx, x=destination_x, Tnorm=source.Tnorm
+    )
+    distribution = np.ones((source.vr.size, source.vx.size, source.x.size))
+    distribution[:, :, 1] *= 3.0
+    raw = _raw_velocity_projection(distribution, source, destination)
+    expected = np.stack((
+        raw[:, 0].reshape(destination.vr.size, destination.vx.size, order="F"),
+        0.5 * (raw[:, 0] + raw[:, 1]).reshape(
+            destination.vr.size, destination.vx.size, order="F"
+        ),
+        raw[:, 1].reshape(destination.vr.size, destination.vx.size, order="F"),
+    ), axis=2)
+    actual = interp_fvrvxx(distribution, source, destination, correct=False)
+    np.testing.assert_allclose(actual, expected)
+
+
+@pytest.mark.parametrize("transfer", ("fH->fHM", "fH2->fH2A", "fSH->fSHA"))
+def test_direct_pchip_production_transfer_conservation_and_positivity(transfer):
+    del transfer
     x = np.array([0.0, 0.5, 1.0])
-    mesh, _ = _mesh(4, 2.0, 4.0e4, 4.0e4, x)
-    f = np.ones((mesh.vr.size, mesh.vx.size, mesh.x.size))
-    actual = interp_fvrvxx(f, mesh, mesh, correct=0)
-    assert np.count_nonzero(actual) == 0
+    source, _ = _mesh(12, 2.0, 4.0e4, 4.0e4, x)
+    destination, _ = _mesh(16, 5.0, 4.0e4, 4.0e4, x)
+    base = np.exp(
+        -(source.vr[:, None] ** 2 + (source.vx[None, :] - 0.22) ** 2)
+    )
+    amplitudes = np.array([1.0, 0.75, 1.2])
+    distribution = base[:, :, None] * amplitudes[None, None, :]
+    source_diff = VSpace_Differentials(source.vr, source.vx)
+    destination_diff = VSpace_Differentials(destination.vr, destination.vx)
+
+    raw_flat, _ = _raw_pchip_velocity_projection(distribution, source, destination)
+    raw = np.reshape(
+        raw_flat,
+        (destination.vr.size, destination.vx.size, source.x.size),
+        order="F",
+    )
+    corrected, compensation = interp_fvrvxx(
+        distribution,
+        source,
+        destination,
+        do_warn=None,
+        remapping_method="pchip",
+        compensation_diagnostics=True,
+    )
+    assert len(compensation) == source.x.size
+    assert all(
+        row["status"] in (
+            "no_correction",
+            "density_only_normalization",
+            "exponential_shape_compensation",
+        )
+        and row["iterations"] >= 0
+        and row["pchip_reconstructions"] >= 0
+        and row["runtime_seconds"] >= 0.0
+        for row in compensation
+    )
+    assert np.all(np.isfinite(corrected))
+    assert np.min(corrected) >= -1e-12
+
+    scale = np.sqrt(destination.Tnorm / source.Tnorm)
+    correction_l1 = np.sum(
+        np.abs(corrected - raw)
+        * destination_diff.volume[:, :, None]
+    ) / np.sum(np.abs(raw) * destination_diff.volume[:, :, None])
+    assert np.isfinite(correction_l1)
+    assert correction_l1 < 1.0
+
+    for k in range(source.x.size):
+        source_moments = integrate_distribution_moments(
+            distribution[:, :, k], source.vr, source.vx,
+            ("density", "axial_flux", "total_random_energy"),
+            vdiff=source_diff, method="pchip",
+        )
+        destination_moments = integrate_distribution_moments(
+            corrected[:, :, k], destination.vr, destination.vx,
+            ("density", "axial_flux", "total_random_energy"),
+            vdiff=destination_diff, method="pchip",
+        )
+        np.testing.assert_allclose(
+            destination_moments["density"], source_moments["density"],
+            rtol=2e-8, atol=1e-12,
+        )
+        np.testing.assert_allclose(
+            destination_moments["axial_flux"] / destination_moments["density"],
+            source_moments["axial_flux"] / source_moments["density"] / scale,
+            rtol=2e-7, atol=1e-12,
+        )
+        np.testing.assert_allclose(
+            destination_moments["total_random_energy"] / destination_moments["density"],
+            source_moments["total_random_energy"] / source_moments["density"] / scale**2,
+            rtol=2e-7, atol=1e-12,
+        )
+
+
+def test_pchip_compensation_status_distinguishes_all_early_and_shape_paths():
+    base = dict(
+        pchip_reconstructions=1,
+        center_seed_scale=1.0,
+        normalized_velocity_residual=0.0,
+        normalized_energy_residual=0.0,
+        used_center_seed=False,
+    )
+    no_correction = PchipCompensationDiagnostics(
+        iterations=0, normalization_factor=1.0, **base
+    )
+    density_only = PchipCompensationDiagnostics(
+        iterations=0, normalization_factor=1.25, **base
+    )
+    exponential = PchipCompensationDiagnostics(
+        iterations=3, normalization_factor=1.0, **base
+    )
+    assert _pchip_compensation_status(no_correction) == "no_correction"
+    assert _pchip_compensation_status(density_only) == "density_only_normalization"
+    assert _pchip_compensation_status(exponential) == "exponential_shape_compensation"
+    zero_target = PchipCompensationDiagnostics(
+        iterations=0, normalization_factor=0.0, **base
+    )
+    assert _pchip_compensation_status(
+        zero_target, target_density=0.0, input_is_zero=True
+    ) == "no_correction"
+    assert _pchip_compensation_status(
+        zero_target, target_density=0.0, input_is_zero=False
+    ) == "density_only_normalization"
+
+
+def test_historical_center_remapping_remains_the_default_path():
+    x = np.array([0.0, 0.5, 1.0])
+    source, _ = _mesh(8, 2.0, 4.0e4, 4.0e4, x)
+    destination, _ = _mesh(10, 5.0, 4.0e4, 4.0e4, x)
+    distribution = np.exp(
+        -(source.vr[:, None, None] ** 2 + source.vx[None, :, None] ** 2)
+    ) * np.ones((1, 1, x.size))
+    default = interp_fvrvxx(distribution, source, destination, do_warn=None)
+    explicit_center = interp_fvrvxx(
+        distribution, source, destination, do_warn=None, remapping_method="center"
+    )
+    np.testing.assert_array_equal(default, explicit_center)
+
+
+def test_coupled_solver_call_sites_forward_center_and_pchip(monkeypatch):
+    kn1d_module = importlib.import_module("KN1DPy.kn1d")
+    source = SimpleNamespace(vr=np.array([1.0]), vx=np.array([0.0]))
+    destination = SimpleNamespace(vr=np.array([1.0]), vx=np.array([0.0]))
+    observed = []
+
+    def capture(*args, **kwargs):
+        observed.append(kwargs)
+        return args[0], []
+
+    monkeypatch.setattr(kn1d_module, "interp_fvrvxx", capture)
+    for method in ("center", "pchip"):
+        result, diagnostics = kn1d_module._coupled_velocity_remap(
+            np.ones((1, 1, 1)), source, destination, method, None, False
+        )
+        assert result.shape == (1, 1, 1)
+        assert diagnostics == []
+
+    assert [row["remapping_method"] for row in observed] == ["center", "pchip"]
+    assert [row["distribution_integration"] for row in observed] == ["center", "pchip"]
+
+    solver_tree = ast.parse(inspect.getsource(kn1d_module.kn1d))
+    dispatches = [
+        node for node in ast.walk(solver_tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "_coupled_velocity_remap"
+    ]
+    assert len(dispatches) == 3

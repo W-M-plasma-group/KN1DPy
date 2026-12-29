@@ -19,9 +19,11 @@ SUPPORTED_MOMENTS = (
     "axial_second_centered",
     "total_random_energy",
     "axial_energy_flux",
+    "speed",
 )
 
 PCHIP_QUADRATURE_ORDER = 4
+_PEAK_ROUNDOFF_MULTIPLIER = 32.0
 
 
 def validate_distribution_integration_method(method):
@@ -219,6 +221,13 @@ class PCHIPGridData:
         self.r_outer, self.r_outer_weights = _gauss_legendre(
             self.vr[-1], self.rface, quadrature_order
         )
+        self.r_interior_measure = (
+            2.0 * np.pi * self.r_interior * self.r_interior_weights
+        )
+        self.r_outer_measure = 2.0 * np.pi * self.r_outer * self.r_outer_weights
+        self.origin_r, self.origin_weights = _gauss_legendre(
+            0.0, self.r1, quadrature_order
+        )
         self.domain_cache = {}
 
     def x_grid(self, left, right):
@@ -239,25 +248,63 @@ class PCHIPGridData:
         x_nodes = []
         x_weights = []
         for lo, hi in intervals:
-            clipped_lo = max(float(lo), left)
-            clipped_hi = min(float(hi), right)
-            if clipped_hi > clipped_lo:
-                nodes, weights = _gauss_legendre(
-                    clipped_lo, clipped_hi, self.quadrature_order
-                )
-                x_nodes.append(nodes)
-                x_weights.append(weights)
+            lo = float(lo)
+            hi = float(hi)
+            pieces = ((lo, 0.0), (0.0, hi)) if lo < 0.0 < hi else ((lo, hi),)
+            for piece_lo, piece_hi in pieces:
+                clipped_lo = max(piece_lo, left)
+                clipped_hi = min(piece_hi, right)
+                if clipped_hi > clipped_lo:
+                    nodes, weights = _gauss_legendre(
+                        clipped_lo, clipped_hi, self.quadrature_order
+                    )
+                    x_nodes.append(nodes)
+                    x_weights.append(weights)
         if not x_nodes:
             raise ValueError("Partial axial domain has no supported quadrature interval")
 
         x_points = np.concatenate(x_nodes)
         x_weights = np.concatenate(x_weights)
+        interior_weight = (
+            self.r_interior_measure[:, None] * x_weights[None, :]
+        )
+        outer_weight = self.r_outer_measure[:, None] * x_weights[None, :]
+        interior_axial_weight = interior_weight * x_points[None, :]
+        outer_axial_weight = outer_weight * x_points[None, :]
+        interior_axial_second_weight = interior_axial_weight * x_points[None, :]
+        outer_axial_second_weight = outer_axial_weight * x_points[None, :]
+        interior_radial_second_weight = (
+            interior_weight * self.r_interior[:, None]**2
+        )
+        outer_radial_second_weight = outer_weight * self.r_outer[:, None]**2
+        origin_weight = (
+            2.0 * np.pi * self.origin_r * self.origin_weights
+        )[:, None] * x_weights[None, :]
         grid = (
             x_points,
             x_weights,
             x_points[None, :],
             x_points**2,
             x_points**3,
+            2.0 * np.pi * x_weights,
+            interior_weight,
+            outer_weight,
+            origin_weight,
+            interior_axial_weight,
+            outer_axial_weight,
+            interior_axial_second_weight,
+            outer_axial_second_weight,
+            interior_radial_second_weight,
+            outer_radial_second_weight,
+            interior_weight * np.sqrt(
+                self.r_interior[:, None]**2 + x_points[None, :]**2
+            ),
+            outer_weight * np.sqrt(
+                self.r_outer[:, None]**2 + x_points[None, :]**2
+            ),
+            origin_weight * np.sqrt(
+                self.origin_r[:, None]**2 + x_points[None, :]**2
+            ),
         )
         self.domain_cache[key] = grid
         return grid
@@ -309,6 +356,314 @@ def pchip_nonnegative_second_moment_lower_bounds(vr, vx, vdiff, axial_mean):
     axial_bound = float(np.interp(axial_mean, x_points, x_points**2))
     radial_bound = float(vr[0] ** 2 / 3.0)
     return axial_bound, radial_bound
+
+
+def remap_distribution_pchip(
+    distribution,
+    vr_source,
+    vx_source,
+    vdiff_source,
+    vr_destination,
+    vx_destination,
+    source_temperature,
+    destination_temperature,
+):
+    """Directly remap a 2-D distribution onto destination velocity centers.
+
+    The destination arrays are one-dimensional structured-grid axes. With
+    ``s = sqrt(T_destination / T_source)``, this evaluates ``s**3 * f(s*v)``
+    inside the source velocity faces and returns zero outside those faces.
+    """
+    source_temperature = float(source_temperature)
+    destination_temperature = float(destination_temperature)
+    if (not np.isfinite(source_temperature) or source_temperature <= 0.0
+            or not np.isfinite(destination_temperature)
+            or destination_temperature <= 0.0):
+        raise ValueError("Normalization temperatures must be finite and positive")
+
+    vr_destination = np.asarray(vr_destination, dtype=float)
+    vx_destination = np.asarray(vx_destination, dtype=float)
+    if vr_destination.ndim != 1 or vx_destination.ndim != 1:
+        raise ValueError("Destination velocity axes must be one-dimensional")
+
+    reconstruction = HybridPCHIPDistribution(
+        distribution, np.asarray(vr_source), np.asarray(vx_source), vdiff_source
+    )
+    scale = np.sqrt(destination_temperature / source_temperature)
+    radial, axial = np.meshgrid(vr_destination, vx_destination, indexing="ij")
+    source_radial = scale * radial
+    source_axial = scale * axial
+    inside = (
+        (source_radial >= 0.0)
+        & (source_radial <= reconstruction.rface)
+        & (source_axial >= reconstruction.xleft)
+        & (source_axial <= reconstruction.xright)
+    )
+    result = np.zeros(radial.shape, dtype=float)
+    if np.any(inside):
+        result[inside] = scale**3 * reconstruction.evaluate(
+            source_radial[inside], source_axial[inside]
+        )
+    return result
+
+
+class _HybridAxialSpline:
+    """One-dimensional smooth PCHIP/log-PCHIP reconstruction for each line."""
+
+    D1 = 0.591361
+    D2 = 2.903616
+
+    def __init__(self, x, values):
+        self.x = np.asarray(x, dtype=float)
+        self.values = np.asarray(values, dtype=float)
+        self.polynomial = PchipInterpolator(self.x, self.values, axis=1, extrapolate=False)
+        self.eligible_indices = np.flatnonzero(np.all(self.values > 0.0, axis=1))
+        self.eligible_mask = np.zeros(self.values.shape[0], dtype=bool)
+        self.eligible_mask[self.eligible_indices] = True
+        self.logarithmic = None
+        self.tail_bounds = np.zeros((self.values.shape[0], 2), dtype=np.intp)
+        self.endpoint_corrections = None
+        if self.eligible_indices.size:
+            eligible_values = self.values[self.eligible_indices]
+            self.logarithmic = PchipInterpolator(
+                self.x, np.log(eligible_values), axis=1, extrapolate=False
+            )
+            self.tail_bounds[self.eligible_indices] = self._peak_bounds(eligible_values)
+
+    @staticmethod
+    def _peak_bounds(lines):
+        lines = np.asarray(lines, dtype=float)
+        row_count, node_count = lines.shape
+        previous = lines[:, :-1]
+        following = lines[:, 1:]
+        equal = np.abs(following - previous) <= (
+            _PEAK_ROUNDOFF_MULTIPLIER * np.finfo(float).eps
+            * np.maximum(np.abs(previous), np.abs(following))
+        )
+        increasing = (following > previous) & ~equal
+        decreasing = (following < previous) & ~equal
+
+        nodes = np.arange(node_count, dtype=np.intp)
+        starts = np.ones((row_count, node_count), dtype=bool)
+        starts[:, 1:] = ~equal
+        ends = np.ones((row_count, node_count), dtype=bool)
+        ends[:, :-1] = ~equal
+        end_after_start = ends[:, None, :] & (
+            nodes[None, None, :] >= nodes[None, :, None]
+        )
+        plateau_end = np.argmax(end_after_start, axis=2)
+        rises = starts.copy()
+        rises[:, 1:] = increasing
+        falls = np.ones_like(ends)
+        has_next = plateau_end < node_count - 1
+        falls[has_next] = decreasing[
+            np.nonzero(has_next)[0], plateau_end[has_next]
+        ]
+        peaks = starts & rises & falls & (
+            (nodes[None, :] > 0) | (plateau_end < node_count - 1)
+        )
+        has_peak = np.any(peaks, axis=1)
+        first = np.min(np.where(peaks, nodes[None, :], node_count), axis=1)
+        last = np.max(np.where(peaks, plateau_end, -1), axis=1)
+        fallback = np.argmax(lines, axis=1)
+        first = np.where(has_peak, first, fallback)
+        last = np.where(has_peak, last, fallback)
+        first = np.where(~np.any(decreasing, axis=1), node_count - 1, first)
+        last = np.where(~np.any(decreasing, axis=1), node_count - 1, last)
+        first = np.where(np.any(decreasing, axis=1) & ~np.any(increasing, axis=1), 0, first)
+        last = np.where(np.any(decreasing, axis=1) & ~np.any(increasing, axis=1), 0, last)
+        return np.column_stack((first, last)).astype(np.intp, copy=False)
+
+    @staticmethod
+    def _peak_indices(line):
+        line = np.asarray(line, dtype=float)
+        n = line.size
+        previous = line[:-1]
+        following = line[1:]
+        equal = np.abs(following - previous) <= (
+            _PEAK_ROUNDOFF_MULTIPLIER * np.finfo(float).eps
+            * np.maximum(np.abs(previous), np.abs(following))
+        )
+        increasing = (following > previous) & ~equal
+        decreasing = (following < previous) & ~equal
+        if not np.any(decreasing):
+            return np.array([n - 1])
+        if not np.any(increasing):
+            return np.array([0])
+
+        peaks = []
+        start = 0
+        while start < n:
+            end = start
+            while end + 1 < n and equal[end]:
+                end += 1
+            rises = start == 0 or increasing[start - 1]
+            falls = end == n - 1 or decreasing[end]
+            if rises and falls and (start > 0 or end < n - 1):
+                peaks.extend((start, end))
+            start = end + 1
+        if not peaks:
+            return np.array([int(np.argmax(line))])
+        return np.unique(peaks)
+
+    def set_endpoint_derivatives(self, left, right, base_left=None, base_right=None):
+        """Match limited boundary-extension slopes without changing node values."""
+        if base_left is None:
+            base_left = self(points=self.x[0], nu=1)
+        if base_right is None:
+            base_right = self(points=self.x[-1], nu=1)
+        self.endpoint_corrections = (
+            np.asarray(left, dtype=float).reshape(-1)
+            - np.asarray(base_left, dtype=float).reshape(-1),
+            np.asarray(right, dtype=float).reshape(-1)
+            - np.asarray(base_right, dtype=float).reshape(-1),
+        )
+
+    def __call__(self, points, nu=0):
+        points = np.asarray(points, dtype=float)
+        point_shape = points.shape
+        flat_points = points.reshape(-1)
+        polynomial = np.asarray(self.polynomial(flat_points, nu=nu), dtype=float)
+        if nu not in (0, 1):
+            return polynomial.reshape((self.values.shape[0],) + point_shape)
+        result = polynomial.copy()
+        if self.eligible_indices.size:
+            eligible = self.eligible_indices
+            q = np.asarray(self.logarithmic(flat_points), dtype=float)
+            tail = (
+                (flat_points[None, :] <= self.x[self.tail_bounds[eligible, 0], None])
+                | (flat_points[None, :] >= self.x[self.tail_bounds[eligible, 1], None])
+            )
+            decrease = np.log(np.max(self.values[eligible], axis=1))[:, None] - q
+            t = np.clip((decrease - self.D1) / (self.D2 - self.D1), 0.0, 1.0)
+            weight = np.where(tail, t*t*(3.0-2.0*t), 0.0)
+            if nu == 0:
+                result[eligible] = (1.0-weight)*polynomial[eligible] + weight*np.exp(q)
+            else:
+                q_prime = np.asarray(self.logarithmic(flat_points, nu=1), dtype=float)
+                p_value = np.asarray(self.polynomial(flat_points), dtype=float)[eligible]
+                dweight = np.where(
+                    tail & (t > 0.0) & (t < 1.0),
+                    6.0*t*(1.0-t)*(-q_prime)/(self.D2-self.D1),
+                    0.0,
+                )
+                result[eligible] = (
+                    (1.0-weight)*polynomial[eligible] + weight*np.exp(q)*q_prime
+                    + dweight*(np.exp(q)-p_value)
+                )
+        if self.endpoint_corrections is not None:
+            left_delta, right_delta = self.endpoint_corrections
+            h_left = self.x[1] - self.x[0]
+            h_right = self.x[-1] - self.x[-2]
+            u_left = (flat_points - self.x[0]) / h_left
+            u_right = (flat_points - self.x[-2]) / h_right
+            left_inside = (u_left >= 0.0) & (u_left <= 1.0)
+            right_inside = (u_right >= 0.0) & (u_right <= 1.0)
+            if nu == 0:
+                if np.any(left_inside):
+                    u = u_left[left_inside]
+                    result[:, left_inside] += left_delta[:, None] * h_left * (u**3 - 2*u**2 + u)
+                if np.any(right_inside):
+                    u = u_right[right_inside]
+                    result[:, right_inside] += right_delta[:, None] * h_right * (u**3 - u**2)
+            elif nu == 1:
+                if np.any(left_inside):
+                    u = u_left[left_inside]
+                    result[:, left_inside] += left_delta[:, None] * (3*u**2 - 4*u + 1)
+                if np.any(right_inside):
+                    u = u_right[right_inside]
+                    result[:, right_inside] += right_delta[:, None] * (3*u**2 - 2*u)
+        return result.reshape((self.values.shape[0],) + point_shape)
+
+    def evaluate_pairs(self, points, line_indices, nu=0):
+        """Evaluate one selected velocity point per reconstruction line."""
+        points = np.asarray(points, dtype=float).reshape(-1)
+        line_indices = np.asarray(line_indices, dtype=np.intp).reshape(-1)
+        if points.size != line_indices.size:
+            raise ValueError("Paired points and line indices must have matching sizes")
+        intervals = np.clip(np.searchsorted(self.x, points, side="right") - 1,
+                            0, self.x.size - 2)
+        delta = points - self.x[intervals]
+
+        def evaluate_cubic(spline):
+            c = spline.c[:, intervals, line_indices]
+            if nu == 0:
+                return ((c[0]*delta + c[1])*delta + c[2])*delta + c[3]
+            return (3*c[0]*delta + 2*c[1])*delta + c[2]
+
+        p = evaluate_cubic(self.polynomial)
+        result = p.copy()
+        is_eligible = self.eligible_mask[line_indices]
+        if np.any(is_eligible):
+            selected_lines = line_indices[is_eligible]
+            eligible_rows = np.searchsorted(self.eligible_indices, selected_lines)
+            q_c = self.logarithmic.c[:, intervals[is_eligible], eligible_rows]
+            d = delta[is_eligible]
+            q = ((q_c[0]*d + q_c[1])*d + q_c[2])*d + q_c[3]
+            q_prime = (3*q_c[0]*d + 2*q_c[1])*d + q_c[2]
+            bounds = self.tail_bounds[selected_lines]
+            tail = ((points[is_eligible] <= self.x[bounds[:, 0]])
+                    | (points[is_eligible] >= self.x[bounds[:, 1]]))
+            decrease = np.log(np.max(self.values[selected_lines], axis=1)) - q
+            t = np.clip((decrease-self.D1)/(self.D2-self.D1), 0.0, 1.0)
+            weight = np.where(tail, t*t*(3.0-2.0*t), 0.0)
+            if nu == 0:
+                result[is_eligible] = (1.0-weight)*p[is_eligible] + weight*np.exp(q)
+            else:
+                dw = np.where(tail & (t > 0.0) & (t < 1.0),
+                              6.0*t*(1.0-t)*(-q_prime)/(self.D2-self.D1), 0.0)
+                p_coefficients = self.polynomial.c[
+                    :, intervals[is_eligible], selected_lines
+                ]
+                p_value = (
+                    (p_coefficients[0]*d + p_coefficients[1])*d
+                    + p_coefficients[2]
+                )*d + p_coefficients[3]
+                p_derivative = p[is_eligible]
+                result[is_eligible] = (
+                    (1.0-weight)*p_derivative
+                    + weight*np.exp(q)*q_prime
+                    + dw*(np.exp(q)-p_value)
+                )
+        if self.endpoint_corrections is not None:
+            left_delta, right_delta = self.endpoint_corrections
+            hl, hr = self.x[1]-self.x[0], self.x[-1]-self.x[-2]
+            ul, ur = (points-self.x[0])/hl, (points-self.x[-2])/hr
+            left_delta, right_delta = left_delta[line_indices], right_delta[line_indices]
+            left_inside = (ul >= 0.0) & (ul <= 1.0)
+            right_inside = (ur >= 0.0) & (ur <= 1.0)
+            if nu == 0:
+                result[left_inside] += left_delta[left_inside]*hl*(ul[left_inside]**3-2*ul[left_inside]**2+ul[left_inside])
+                result[right_inside] += right_delta[right_inside]*hr*(ur[right_inside]**3-ur[right_inside]**2)
+            else:
+                result[left_inside] += left_delta[left_inside]*(3*ul[left_inside]**2-4*ul[left_inside]+1)
+                result[right_inside] += right_delta[right_inside]*(3*ur[right_inside]**2-2*ur[right_inside])
+        return result
+
+    def derivative(self, nu=1):
+        if nu == 1:
+            return _HybridDerivative(self)
+        return self
+
+
+class _TransposedHybridSpline:
+    """Expose radial hybrid lines in the same shape as axis-0 SciPy splines."""
+
+    def __init__(self, spline):
+        self.spline = spline
+
+    def __call__(self, points, nu=0):
+        return np.asarray(self.spline(points, nu=nu)).T
+
+
+class _HybridDerivative:
+    def __init__(self, spline):
+        self.spline = spline
+
+    def __call__(self, points, nu=0):
+        if nu != 0:
+            return np.asarray(self.spline.polynomial(points, nu=nu+1))
+        return self.spline(points, nu=1)
 
 
 class PCHIPDistribution:
@@ -371,6 +726,19 @@ class PCHIPDistribution:
             self.xx,
             self.x_points_squared,
             self.x_points_cubed,
+            self.x_measure,
+            self.interior_weight,
+            self.outer_weight,
+            self.origin_weight,
+            self.interior_axial_weight,
+            self.outer_axial_weight,
+            self.interior_axial_second_weight,
+            self.outer_axial_second_weight,
+            self.interior_radial_second_weight,
+            self.outer_radial_second_weight,
+            self.interior_speed_weight,
+            self.outer_speed_weight,
+            self.origin_speed_weight,
         ) = self.grid_data.x_grid(left, right)
 
     def _axial_values(self, x_points):
@@ -396,23 +764,29 @@ class PCHIPDistribution:
             )
         return values
 
-    def _setup_radial(self):
-        axial_values = self._axial_values(self.x_points)
+    def _build_radial_reconstruction(self, axial_values):
         original = PchipInterpolator(
             self.vr, axial_values, axis=0, extrapolate=False
         )
         dydx = np.asarray(original.derivative(1)(self.vr))
         original_dydx = dydx.copy()
-
         origin_limited = _limited_derivative(dydx[0], axial_values[0], self.r1)
         outer_limited = _limited_derivative(
             -dydx[-1], axial_values[-1], self.rface-self.vr[-1]
         )
         dydx[0] = origin_limited
         dydx[-1] = -outer_limited
-        self.radial_spline = CubicHermiteSpline(
+        spline = CubicHermiteSpline(
             self.vr, axial_values, dydx, axis=0, extrapolate=False
         )
+        return spline, origin_limited, outer_limited, original_dydx
+
+    def _setup_radial(self):
+        axial_values = self._axial_values(self.x_points)
+        radial_spline, origin_limited, outer_limited, original_dydx = (
+            self._build_radial_reconstruction(axial_values)
+        )
+        self.radial_spline = radial_spline
 
         origin_F = axial_values[0]
         origin_D = origin_limited
@@ -449,41 +823,62 @@ class PCHIPDistribution:
             return F+D/(2*hr)*(s*s-hr*hr)
         return np.asarray(self.axial_spline(x), dtype=float)
 
+    def evaluate(self, radial_velocity, axial_velocity):
+        """Evaluate paired, broadcastable radial/axial destination coordinates."""
+        radial, axial = np.broadcast_arrays(
+            np.asarray(radial_velocity, dtype=float),
+            np.asarray(axial_velocity, dtype=float),
+        )
+        shape = radial.shape
+        radial = radial.reshape(-1)
+        axial = axial.reshape(-1)
+        axial_values = self._axial_values(axial)
+        spline, origin_d, outer_d, _ = self._build_radial_reconstruction(axial_values)
+        result = np.empty(axial.size, dtype=float)
+
+        origin = radial < self.r1
+        interior = (radial >= self.r1) & (radial <= self.vr[-1])
+        outer = radial > self.vr[-1]
+        if np.any(origin):
+            h = self.r1
+            c = origin_d[origin] / (2 * h)
+            result[origin] = axial_values[0, origin] - c*h*h + c*radial[origin]**2
+        if np.any(interior):
+            positions = np.flatnonzero(interior)
+            selected_r = radial[interior]
+            intervals = np.clip(
+                np.searchsorted(self.vr, selected_r, side="right") - 1,
+                0,
+                self.vr.size - 2,
+            )
+            delta = selected_r - self.vr[intervals]
+            if isinstance(spline, _TransposedHybridSpline):
+                result[interior] = spline.spline.evaluate_pairs(selected_r, positions)
+            else:
+                coefficients = spline.c[:, intervals, positions]
+                result[interior] = (
+                    ((coefficients[0] * delta + coefficients[1]) * delta
+                     + coefficients[2]) * delta + coefficients[3]
+                )
+        if np.any(outer):
+            h = self.rface - self.vr[-1]
+            s = self.rface-radial[outer]
+            result[outer] = axial_values[-1, outer] + outer_d[outer]/(2*h)*(s*s-h*h)
+        return result.reshape(shape)
+
     def reconstruct(self, r, x):
         axial = self.reconstruct_axial(x)
+        axial_values = axial[:, None]
+        spline, origin_d, outer_d, _ = self._build_radial_reconstruction(axial_values)
         if r < self.r1:
-            original = PchipInterpolator(
-                self.vr, axial[:, None], axis=0, extrapolate=False
-            )
-            derivative = float(original.derivative(1)(self.r1)[0])
-            d = _limited_derivative(
-                derivative, axial[0], self.r1
-            )
-            c = d/(2*self.r1)
-            a = axial[0]-c*self.r1**2
-            return float(a+c*r*r)
+            h = self.r1
+            c = origin_d[0] / (2*h)
+            return float(axial[0] - c*h*h + c*r*r)
         if r > self.vr[-1]:
             h = self.rface-self.vr[-1]
-            original = PchipInterpolator(
-                self.vr, axial[:, None], axis=0, extrapolate=False
-            )
-            derivative = -float(original.derivative(1)(self.vr[-1])[0])
-            d = _limited_derivative(derivative, axial[-1], h)
             s = self.rface-r
-            return float(axial[-1]+d/(2*h)*(s*s-h*h))
-        original = PchipInterpolator(
-            self.vr, axial[:, None], axis=0, extrapolate=False
-        )
-        dydx = np.asarray(original.derivative(1)(self.vr)).reshape(-1)
-        d0 = _limited_derivative(dydx[0], axial[0], self.r1)
-        dout = _limited_derivative(
-            -dydx[-1], axial[-1], self.rface-self.vr[-1]
-        )
-        dydx[0] = d0
-        dydx[-1] = -dout
-        return float(CubicHermiteSpline(
-            self.vr, axial, dydx, extrapolate=False
-        )(r))
+            return float(axial[-1] + outer_d[0] / (2*h) * (s*s-h*h))
+        return float(np.asarray(spline(r)).reshape(-1)[0])
 
     def moments(self, moment_names=("density", "axial_flux", "radial_second", "axial_second"),
                 axial_left=None, axial_right=None, reference_velocity=0.0):
@@ -509,30 +904,20 @@ class PCHIPDistribution:
         outer_values = None
         if derive_reference:
             a, c = self.origin_coeff
-            origin_density = float(np.sum(
-                2*np.pi*self.x_weights
-                * (a*self.r1**2/2+c*self.r1**4/4)
-            ))
-            origin_flux = float(np.sum(
-                2*np.pi*self.x_weights*self.x_points
-                * (a*self.r1**2/2+c*self.r1**4/4)
-            ))
+            origin_particle = a*self.r1**2/2+c*self.r1**4/4
+            origin_density = float(np.sum(self.x_measure*origin_particle))
+            origin_flux = float(np.sum(self.x_measure*self.x_points*origin_particle))
 
             rr = self.grid_data.r_interior[:, None]
-            wr = self.grid_data.r_interior_weights[:, None]
-            wx = self.x_weights[None, :]
             interior_values = self.radial_spline(self.grid_data.r_interior)
-            weight = 2*np.pi*rr*wr*wx
-            interior_density = float(np.sum(weight*interior_values))
-            interior_flux = float(np.sum(weight*interior_values*self.xx))
+            interior_density = float(np.sum(self.interior_weight*interior_values))
+            interior_flux = float(np.sum(self.interior_axial_weight*interior_values))
 
             ra = self.grid_data.r_outer[:, None]
-            ra_w = self.grid_data.r_outer_weights[:, None]
             outer_a, outer_b, outer_c = self.outer_coeff
             outer_values = outer_a[None, :] + ra*outer_b[None, :] + ra**2*outer_c[None, :]
-            outer_weight = 2*np.pi*ra*ra_w*wx
-            outer_density = float(np.sum(outer_weight*outer_values))
-            outer_flux = float(np.sum(outer_weight*outer_values*self.xx))
+            outer_density = float(np.sum(self.outer_weight*outer_values))
+            outer_flux = float(np.sum(self.outer_axial_weight*outer_values))
 
             density = origin_density+interior_density+outer_density
             flux = origin_flux+interior_flux+outer_flux
@@ -545,15 +930,14 @@ class PCHIPDistribution:
 
         result = {name: 0.0 for name in requested}
         a, c = self.origin_coeff
-        particle = (
-            2*np.pi*self.x_weights
-            * (a*self.r1**2/2+c*self.r1**4/4)
-        )
-        radial_particle = (
-            2*np.pi*self.x_weights
-            * (a*self.r1**4/4+c*self.r1**6/6)
-        )
+        particle = self.x_measure * (a*self.r1**2/2+c*self.r1**4/4)
+        radial_particle = self.x_measure * (a*self.r1**4/4+c*self.r1**6/6)
         dx = self.x_points-reference_velocity
+        if "speed" in requested:
+            origin_values = (
+                a[None, :] + c[None, :]*self.grid_data.origin_r[:, None]**2
+            )
+            result["speed"] = float(np.sum(self.origin_speed_weight*origin_values))
         if "density" in requested:
             result["density"] = float(np.sum(particle))
         if "axial_flux" in requested:
@@ -572,24 +956,24 @@ class PCHIPDistribution:
             ))
 
         rr = self.grid_data.r_interior
-        wr = self.grid_data.r_interior_weights
         rr_column = rr[:, None]
-        wx = self.x_weights[None, :]
         values = (
             interior_values
             if interior_values is not None
             else self.radial_spline(rr)
         )
-        weight = 2*np.pi*rr_column*wr[:, None]*wx
+        weight = self.interior_weight
 
+        if "speed" in requested:
+            result["speed"] += float(np.sum(self.interior_speed_weight*values))
         if "density" in requested:
             result["density"] += float(np.sum(weight*values))
         if "axial_flux" in requested:
-            result["axial_flux"] += float(np.sum(weight*values*self.xx))
+            result["axial_flux"] += float(np.sum(self.interior_axial_weight*values))
         if "axial_second" in requested:
-            result["axial_second"] += float(np.sum(weight*values*self.xx**2))
+            result["axial_second"] += float(np.sum(self.interior_axial_second_weight*values))
         if "radial_second" in requested:
-            result["radial_second"] += float(np.sum(weight*values*rr_column**2))
+            result["radial_second"] += float(np.sum(self.interior_radial_second_weight*values))
         dx = self.xx-reference_velocity
         if "axial_second_centered" in requested:
             result["axial_second_centered"] += float(np.sum(weight*values*dx**2))
@@ -601,7 +985,6 @@ class PCHIPDistribution:
             result["axial_energy_flux"] += float(np.sum(weight*values*(rr_column**2+dx**2)*dx))
 
         ra_nodes = self.grid_data.r_outer
-        ra_weights = self.grid_data.r_outer_weights
         ra = ra_nodes[:, None]
         outer_a, outer_b, outer_c = self.outer_coeff
         values = (
@@ -609,16 +992,18 @@ class PCHIPDistribution:
             if outer_values is not None
             else outer_a[None, :] + ra*outer_b[None, :] + ra**2*outer_c[None, :]
         )
-        weight = 2*np.pi*ra*ra_weights[:, None]*wx
+        weight = self.outer_weight
 
+        if "speed" in requested:
+            result["speed"] += float(np.sum(self.outer_speed_weight*values))
         if "density" in requested:
             result["density"] += float(np.sum(weight*values))
         if "axial_flux" in requested:
-            result["axial_flux"] += float(np.sum(weight*values*self.xx))
+            result["axial_flux"] += float(np.sum(self.outer_axial_weight*values))
         if "axial_second" in requested:
-            result["axial_second"] += float(np.sum(weight*values*self.xx**2))
+            result["axial_second"] += float(np.sum(self.outer_axial_second_weight*values))
         if "radial_second" in requested:
-            result["radial_second"] += float(np.sum(weight*values*ra**2))
+            result["radial_second"] += float(np.sum(self.outer_radial_second_weight*values))
         dx = self.xx-reference_velocity
         if "axial_second_centered" in requested:
             result["axial_second_centered"] += float(np.sum(weight*values*dx**2))
@@ -628,6 +1013,46 @@ class PCHIPDistribution:
             result["axial_energy_flux"] += float(np.sum(weight*values*(ra**2+dx**2)*dx))
 
         return {name: float(result[name]) for name in moment_names}
+
+
+
+class HybridPCHIPDistribution(PCHIPDistribution):
+    """Hybrid axial and radial reconstruction with existing domain treatment."""
+
+    def _build_radial_reconstruction(self, axial_values):
+        hybrid = _HybridAxialSpline(self.vr, axial_values.T)
+        endpoint_derivatives = np.asarray(
+            hybrid(self.vr[[0, -1]], nu=1), dtype=float
+        ).T
+        original_left = endpoint_derivatives[0].copy()
+        origin_limited = _limited_derivative(
+            endpoint_derivatives[0], axial_values[0], self.r1
+        )
+        outer_limited = _limited_derivative(
+            -endpoint_derivatives[1], axial_values[-1], self.rface-self.vr[-1]
+        )
+        hybrid.set_endpoint_derivatives(
+            origin_limited, -outer_limited,
+            base_left=endpoint_derivatives[0], base_right=endpoint_derivatives[1],
+        )
+        return _TransposedHybridSpline(hybrid), origin_limited, outer_limited, original_left
+
+    def _build_axial_spline(self):
+        original = _HybridAxialSpline(self.vx, self.f)
+        endpoint_derivatives = np.asarray(
+            original(self.vx[[0, -1]], nu=1), dtype=float
+        )
+        hl = self.vx[0]-self.xleft
+        hr = self.xright-self.vx[-1]
+        left = _limited_derivative(endpoint_derivatives[:, 0], self.f[:, 0], hl)
+        right = _limited_derivative(-endpoint_derivatives[:, 1], self.f[:, -1], hr)
+        original.set_endpoint_derivatives(
+            left, -right,
+            base_left=endpoint_derivatives[:, 0],
+            base_right=endpoint_derivatives[:, 1],
+        )
+        self.axial_dydx = np.column_stack((left, -right))
+        self.axial_spline = original
 
 
 def integrate_distribution_moments(
@@ -644,11 +1069,12 @@ def integrate_distribution_moments(
     dvr_vol=None,
     dvx=None,
 ):
-    """Integrate named raw moments from one unchanged distribution.
+    """Integrate named raw moments (including speed magnitude) from one distribution.
 
     This is the production method-neutral boundary. ``method="center"`` uses
-    fixed cell-weight sums; ``method="pchip"`` reconstructs the original
-    distribution once and integrates requested moments from that reconstruction.
+    fixed cell-weight sums; ``method="pchip"`` uses the hybrid ordinary/log
+    PCHIP reconstruction once and integrates requested moments from that same
+    reconstruction.
     ``axial_indices`` selects velocity cells; for PCHIP, their contiguous face
     interval is integrated. ``axial_limits`` specifies continuous physical
     limits for PCHIP and cannot be combined with a cell selection.
@@ -715,7 +1141,7 @@ def integrate_distribution_moments(
                 axial_left = float(vdiff.vx_left_bound[indices[0]])
                 axial_right = float(vdiff.vx_right_bound[indices[-1]])
 
-        backend = PCHIPDistribution(distribution, vr, vx, vdiff)
+        backend = HybridPCHIPDistribution(distribution, vr, vx, vdiff)
         return backend.moments(
             moment_names,
             axial_left=axial_left,
@@ -807,4 +1233,36 @@ def integrate_distribution_moments(
                 radial_weights,
                 (vx_domain - reference_velocity) * dvx_domain,
             )
+        elif name == "speed":
+            moments[name] = integrate_center_distribution(
+                np.sqrt(vr_domain[:, None]**2+vx_domain[None, :]**2)
+                * distribution_domain, radial_weights, dvx_domain,
+            )
     return moments
+
+
+def integrate_half_space_flux(
+    distribution, vr, vx, *, positive, vdiff=None, method="center",
+    dvr_vol=None, dvx=None,
+):
+    """Integrate signed axial flux on one side of zero consistently."""
+    method = validate_distribution_integration_method(method)
+    vx = np.asarray(vx)
+    if method == "center":
+        indices = vx > 0.0 if positive else vx < 0.0
+        return integrate_distribution_moments(
+            distribution, vr, vx, ("axial_flux",), axial_indices=indices,
+            dvr_vol=dvr_vol, dvx=dvx, vdiff=vdiff, method=method,
+        )["axial_flux"]
+
+    if vdiff is None:
+        raise ValueError("PCHIP half-space integration requires vdiff")
+    left = float(vdiff.vx_left_bound[0])
+    right = float(vdiff.vx_right_bound[-1])
+    limits = (max(0.0, left), right) if positive else (left, min(0.0, right))
+    if limits[1] <= limits[0]:
+        return 0.0
+    return integrate_distribution_moments(
+        distribution, vr, vx, ("axial_flux",), axial_limits=limits,
+        vdiff=vdiff, method=method,
+    )["axial_flux"]

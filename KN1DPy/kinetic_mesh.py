@@ -300,6 +300,16 @@ class KineticMesh:
         self.Tnorm : float = Tnorm
 
 
+    def insert_radial_velocity_nodes(self, nodes: NDArray) -> None:
+        """Add normalized radial nodes and their axial mirrors without changing Tnorm."""
+        nodes = np.asarray(nodes, dtype=float)
+        if nodes.ndim != 1 or not np.all(np.isfinite(nodes)) or np.any(nodes <= 0.0):
+            raise ValueError("Radial velocity nodes must be a one-dimensional array of positive finite values")
+        if nodes.size == 0:
+            return
+        self.vr = np.unique(np.concatenate((self.vr, nodes)))
+        self.vx = np.unique(np.concatenate((self.vx, nodes, -nodes)))
+
     def create_vr_vx_mesh(self, nv: int, Ti: NDArray, E0: NDArray | None = None, Tmax: float = 0.0) -> tuple[NDArray, NDArray, float] :
         # Gwendolyn Galleher
         '''
