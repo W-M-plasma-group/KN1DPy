@@ -10,7 +10,10 @@ import pytest
 from KN1DPy.common import constants as CONST
 from KN1DPy.create_shifted_maxwellian import PchipCompensationDiagnostics
 from KN1DPy.distribution_integration import integrate_distribution_moments
+import KN1DPy.interp_fvrvxx as interp_module
+from KN1DPy.create_shifted_maxwellian import PchipCompensationError
 from KN1DPy.interp_fvrvxx import (
+    RemappingCompensationError,
     _pchip_compensation_status,
     _raw_pchip_velocity_projection,
     _raw_velocity_projection,
@@ -278,6 +281,34 @@ def test_default_and_explicit_center_remapping_are_identical():
         distribution, mesh, mesh, distribution_integration="center"
     )
     np.testing.assert_array_equal(explicit_center, default)
+
+
+def test_pchip_remap_failure_retains_exact_projected_plane_and_target(monkeypatch):
+    mesh, _ = _mesh(2, 1.0, 3.0, 4.0, np.array([0.0, 1.0]))
+    source = np.ones((mesh.vr.size, mesh.vx.size, mesh.x.size))
+
+    def fail_compensation(*args, **kwargs):
+        raise PchipCompensationError("synthetic solver failure")
+
+    monkeypatch.setattr(interp_module, "compensate_distribution_pchip", fail_compensation)
+
+    with pytest.raises(RemappingCompensationError) as caught:
+        interp_fvrvxx(
+            source,
+            mesh,
+            mesh,
+            do_warn=None,
+            distribution_integration="pchip",
+            remapping_method="pchip",
+        )
+
+    failure = caught.value
+    assert failure.plane == 0
+    assert failure.distribution.shape == source[:, :, 0].shape
+    assert np.all(np.isfinite(failure.distribution))
+    assert failure.target_density > 0.0
+    assert failure.method == "pchip"
+    assert isinstance(failure.__cause__, PchipCompensationError)
 
 
 def test_pchip_remapping_conserves_pchip_source_moments():

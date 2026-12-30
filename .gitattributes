@@ -1,1 +1,3 @@
 *.pro linguist-vendored
+reproducibility/cmod/provenance/*.patch whitespace=-blank-at-eol
+reproducibility/cmod/*/*/run_i1g_instrumented.py whitespace=-blank-at-eof

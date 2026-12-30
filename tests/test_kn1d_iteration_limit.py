@@ -22,7 +22,7 @@ def test_kn1d_warns_when_outer_iteration_limit_is_reached(
     with pytest.warns(
         UserWarning, match="Non-zero value of fb detected"
     ):
-        kn1d(
+        result = kn1d(
             x=sav["x"],
             xlimiter=sav["xlimiter"],
             xsep=sav["xsep"],
@@ -43,3 +43,5 @@ def test_kn1d_warns_when_outer_iteration_limit_is_reached(
         "fH/fH2 loop reached 1 iterations without converging"
         in capsys.readouterr().out
     )
+    assert result.coupled_convergence_status == "iteration_limit"
+    assert result.coupled_iterations == 1

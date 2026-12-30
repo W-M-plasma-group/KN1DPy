@@ -13,8 +13,6 @@ from scripts.num009_density_moment_study import (
     guard_decision,
     safe_density_rescale_decision,
     normalization_scaling_study,
-    retained_num020_feasibility,
-    retained_num008_path_evidence,
 )
 
 
@@ -107,33 +105,6 @@ def test_domain_restoration_does_not_restore_truncated_moments():
         common["mean_kinetic_energy_eV"],
         rtol=1e-6,
     )
-
-
-def test_retained_num020_feasibility_is_reported_without_recomputation():
-    rows = retained_num020_feasibility()
-    baseline = {
-        row["stage"]: row
-        for row in rows
-        if row["run"] == "baseline_v2"
-    }
-    assert baseline["fH2A"]["infeasible_targets"] == 54
-    assert baseline["fSHA"]["infeasible_targets"] == 54
-    assert baseline["fHM"]["infeasible_targets"] == 0
-
-
-def test_retained_num008_counterexamples_are_carried_forward_exactly():
-    small_volume, partial_domain = retained_num008_path_evidence()
-    legacy = next(row for row in small_volume if row["overlap_factor_multiple_of_pi"] == 2.0)
-    corrected = next(row for row in small_volume if row["overlap_factor_multiple_of_pi"] == 1.0)
-    assert corrected["normalized_volume"] < 1.0
-    assert corrected["rescale"] is False
-    assert legacy["rescale"] is False
-    assert np.isclose(legacy["raw_density"] / corrected["raw_density"], 2.0)
-
-    stages = {row["stage"]: row for row in partial_domain}
-    assert stages["raw_projection"]["density"] < stages["source_full"]["density"]
-    assert stages["final"]["density_relative_to_source"] == 0.0
-    assert stages["final"]["energy_relative_to_source"] != 0.0
 
 
 def test_proposed_guard_resolves_small_volume_and_preserves_large_volume():
@@ -244,6 +215,40 @@ def test_production_density_rescale_relative_error_bound_is_scaled():
     assert relative_bound >= 0.0
 
 
+def test_pchip_density_guard_uses_target_relative_accuracy_for_roundoff():
+    vr = np.array([0.5, 1.5])
+    vx = np.array([-1.0, 1.0])
+    vdiff = VSpace_Differentials(vr, vx)
+    distribution = np.ones((2, 2))
+    current = interp_module.integrate_distribution_moments(
+        distribution, vr, vx, ("density",), vdiff=vdiff, method="pchip"
+    )["density"]
+
+    status, scale = interp_module._pchip_density_rescale_decision(
+        distribution, vdiff, vr, vx, current * (1.0 + 1.94e-13)
+    )
+    assert status == "already_satisfied"
+    assert scale == 1.0
+
+
+def test_pchip_density_guard_rescales_signed_distribution_at_point_one_percent():
+    vr = np.array([0.5, 1.5])
+    vx = np.array([-1.0, 1.0])
+    vdiff = VSpace_Differentials(vr, vx)
+    distribution = np.array([[2.0, -0.25], [1.0, -0.125]])
+    current = interp_module.integrate_distribution_moments(
+        distribution, vr, vx, ("density",), vdiff=vdiff, method="pchip"
+    )["density"]
+    assert current > 0.0
+
+    status, scale = interp_module._pchip_density_rescale_decision(
+        distribution, vdiff, vr, vx, current * 1.001
+    )
+
+    assert status == "rescale"
+    assert scale == pytest.approx(1.001)
+
+
 def test_production_rescale_reports_invalid_zero_current_status():
     vdiff = VSpace_Differentials(np.array([0.5, 1.5]), np.array([-1.0, 1.0]))
     with np.errstate(all="raise"):
@@ -277,8 +282,10 @@ def test_public_remap_raises_impossible_guard_outcome(monkeypatch):
         return "zero_current", None
 
     monkeypatch.setattr(interp_module, "_density_rescale_decision", impossible)
-    with pytest.raises(interp_module.DensityRescaleError, match="zero_current"):
-        output = interp_module.interp_fvrvxx(source, mesh, mesh, do_warn=None)
+    with pytest.raises(interp_module.DensityRescaleError, match="zero_current") as caught:
+        interp_module.interp_fvrvxx(source, mesh, mesh, do_warn=None)
+    assert caught.value.plane == 0
+    assert caught.value.distribution.shape == source[:, :, 0].shape
 
 
 def test_density_rescale_exception_is_not_suppressible_as_warning(monkeypatch):

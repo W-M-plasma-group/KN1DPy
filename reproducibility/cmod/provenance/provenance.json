@@ -1,0 +1,48 @@
+{
+  "base_commit": "536cc3f08a647165e859124fed45006e4e9156d4",
+  "historical_versions": {
+    "V2c": "J8d",
+    "V2d": "J8d",
+    "V2e": "J9"
+  },
+  "patches": {
+    "j8d_worktree.patch": {
+      "sha256": "a9659ed7ccd71d73dc61f9e5e8fc102b9ae762702210ced3f7c2d82d3137d700",
+      "bytes": 109186
+    },
+    "j9_worktree.patch": {
+      "sha256": "7ad740628f74e5446c1ce66ef8ef5a21ed935f35f4e242a3e31a95c46a0eac5c",
+      "bytes": 120466
+    }
+  },
+  "case_instrumentation_sha256": {
+    "V2c/H0/run_i1g_instrumented.py": "ed17d0201ac86ab74c9f7b954f6d11bc969383266a434f7008c1ebeb57a8dd30",
+    "V2c/H1/run_i1g_instrumented.py": "ed17d0201ac86ab74c9f7b954f6d11bc969383266a434f7008c1ebeb57a8dd30",
+    "V2c/H2/run_i1g_instrumented.py": "74e0628e39093a834750bf0225ed4ca38c3cc2c1acc0131ec13881e993fb3933",
+    "V2c/H3/run_i1g_instrumented.py": "ed17d0201ac86ab74c9f7b954f6d11bc969383266a434f7008c1ebeb57a8dd30",
+    "V2c/H4/run_i1g_instrumented.py": "ed17d0201ac86ab74c9f7b954f6d11bc969383266a434f7008c1ebeb57a8dd30",
+    "V2d/C0/run_i1g_instrumented.py": "a8ac4f57a3cae221d3db262ff02ff4e5c86c600bf363a7bba27f289ab148ee70",
+    "V2d/C1/run_i1g_instrumented.py": "a8ac4f57a3cae221d3db262ff02ff4e5c86c600bf363a7bba27f289ab148ee70",
+    "V2d/C2/run_i1g_instrumented.py": "b4ae9e4b6747787d161091ad0498e109304c762cd60831cb0287a9abf33e1cda",
+    "V2d/C3/run_i1g_instrumented.py": "a8ac4f57a3cae221d3db262ff02ff4e5c86c600bf363a7bba27f289ab148ee70",
+    "V2d/C4/run_i1g_instrumented.py": "a8ac4f57a3cae221d3db262ff02ff4e5c86c600bf363a7bba27f289ab148ee70",
+    "V2e/H2/run_i1g_instrumented.py": "95e16fb0c167a7fbc13091a5f6ff2590e4412d3ca3201297c0742ea4ca8f04e1",
+    "V2e/H3/run_i1g_instrumented.py": "ae253bec070a133420335751413e2ad2ff5d3a27e7048dddebcd439a82108197",
+    "V2e/H4/run_i1g_instrumented.py": "ae253bec070a133420335751413e2ad2ff5d3a27e7048dddebcd439a82108197",
+    "V2e/analyze_v2e.py": "7db8bb41acd4b39155309d2d22738c5a51401b2dc5022165b5773be337733071"
+  },
+  "reference_data": {
+    "KN1D_H.npz": {
+      "sha256": "90b8bf85d91ca00c9da83a8155d46db5341ce2deb79b6235603c35cb9bb34c87",
+      "bytes": 122718
+    },
+    "KN1D_H2.npz": {
+      "sha256": "ce689a7881fccc6764f450a69574bcc897a201e18434ebdf2140db94df881573",
+      "bytes": 302912
+    },
+    "KN1D_mesh.npz": {
+      "sha256": "010173fcc375fdc73fac3204dfa90a22c93954aac18ac1b571964cb31ba462f4",
+      "bytes": 17092
+    }
+  }
+}

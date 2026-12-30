@@ -1,0 +1,587 @@
+{
+  "status": "proposed_only_not_staged",
+  "base_commit": "536cc3f08a647165e859124fed45006e4e9156d4",
+  "current_branch": "numerical-robustness",
+  "groups": {
+    "production_numerical_code": [
+      "KN1DPy/create_shifted_maxwellian.py",
+      "KN1DPy/distribution_integration.py",
+      "KN1DPy/interp_fvrvxx.py",
+      "KN1DPy/kinetic_h.py",
+      "KN1DPy/kinetic_h2.py",
+      "KN1DPy/kinetic_mesh.py",
+      "KN1DPy/kn1d.py",
+      "KN1DPy/make_dvr_dvx.py",
+      "KN1DPy/rates/adas/adas_ionisation.py",
+      "KN1DPy/utils.py",
+      "KN1DPy/velocity_grid_diagnostics.py"
+    ],
+    "tests": [
+      "tests/numerics/test_collision_conservation_diagnostics.py",
+      "tests/numerics/test_kinetic_transport.py",
+      "tests/numerics/test_mesh_remapping.py",
+      "tests/numerics/test_num009_density_rescaling.py",
+      "tests/test_adas_ionisation.py",
+      "tests/test_kn1d_iteration_limit.py"
+    ],
+    "reproducible_simulation_inputs_and_configurations": [
+      "reproducibility/cmod/V2c/H0/case_metadata.json",
+      "reproducibility/cmod/V2c/H0/config.toml",
+      "reproducibility/cmod/V2c/H0/resolved_configuration.json",
+      "reproducibility/cmod/V2c/H0/run_configuration.json",
+      "reproducibility/cmod/V2c/H1/case_metadata.json",
+      "reproducibility/cmod/V2c/H1/config.toml",
+      "reproducibility/cmod/V2c/H1/resolved_configuration.json",
+      "reproducibility/cmod/V2c/H1/run_configuration.json",
+      "reproducibility/cmod/V2c/H2/case_metadata.json",
+      "reproducibility/cmod/V2c/H2/config.toml",
+      "reproducibility/cmod/V2c/H2/resolved_configuration.json",
+      "reproducibility/cmod/V2c/H2/run_configuration.json",
+      "reproducibility/cmod/V2c/H3/case_metadata.json",
+      "reproducibility/cmod/V2c/H3/config.toml",
+      "reproducibility/cmod/V2c/H3/resolved_configuration.json",
+      "reproducibility/cmod/V2c/H3/run_configuration.json",
+      "reproducibility/cmod/V2c/H4/case_metadata.json",
+      "reproducibility/cmod/V2c/H4/config.toml",
+      "reproducibility/cmod/V2c/H4/resolved_configuration.json",
+      "reproducibility/cmod/V2c/H4/run_configuration.json",
+      "reproducibility/cmod/V2d/C0/case_metadata.json",
+      "reproducibility/cmod/V2d/C0/config.toml",
+      "reproducibility/cmod/V2d/C0/resolved_configuration.json",
+      "reproducibility/cmod/V2d/C0/run_configuration.json",
+      "reproducibility/cmod/V2d/C1/case_metadata.json",
+      "reproducibility/cmod/V2d/C1/config.toml",
+      "reproducibility/cmod/V2d/C1/resolved_configuration.json",
+      "reproducibility/cmod/V2d/C1/run_configuration.json",
+      "reproducibility/cmod/V2d/C2/case_metadata.json",
+      "reproducibility/cmod/V2d/C2/config.toml",
+      "reproducibility/cmod/V2d/C2/resolved_configuration.json",
+      "reproducibility/cmod/V2d/C2/run_configuration.json",
+      "reproducibility/cmod/V2d/C3/case_metadata.json",
+      "reproducibility/cmod/V2d/C3/config.toml",
+      "reproducibility/cmod/V2d/C3/resolved_configuration.json",
+      "reproducibility/cmod/V2d/C3/run_configuration.json",
+      "reproducibility/cmod/V2d/C4/case_metadata.json",
+      "reproducibility/cmod/V2d/C4/config.toml",
+      "reproducibility/cmod/V2d/C4/resolved_configuration.json",
+      "reproducibility/cmod/V2d/C4/run_configuration.json",
+      "reproducibility/cmod/V2e/H2/case_metadata.json",
+      "reproducibility/cmod/V2e/H2/config.toml",
+      "reproducibility/cmod/V2e/H2/resolved_configuration.json",
+      "reproducibility/cmod/V2e/H2/run_configuration.json",
+      "reproducibility/cmod/V2e/H3/case_metadata.json",
+      "reproducibility/cmod/V2e/H3/config.toml",
+      "reproducibility/cmod/V2e/H3/resolved_configuration.json",
+      "reproducibility/cmod/V2e/H3/run_configuration.json",
+      "reproducibility/cmod/V2e/H4/case_metadata.json",
+      "reproducibility/cmod/V2e/H4/config.toml",
+      "reproducibility/cmod/V2e/H4/resolved_configuration.json",
+      "reproducibility/cmod/V2e/H4/run_configuration.json",
+      "reproducibility/cmod/reference/center/KN1D_H.npz",
+      "reproducibility/cmod/reference/center/KN1D_H2.npz",
+      "reproducibility/cmod/reference/center/KN1D_mesh.npz"
+    ],
+    "execution_instrumentation_and_analysis_scripts": [
+      "reproducibility/cmod/V2c/H0/run_i1g_instrumented.py",
+      "reproducibility/cmod/V2c/H1/run_i1g_instrumented.py",
+      "reproducibility/cmod/V2c/H2/run_i1g_instrumented.py",
+      "reproducibility/cmod/V2c/H3/run_i1g_instrumented.py",
+      "reproducibility/cmod/V2c/H4/run_i1g_instrumented.py",
+      "reproducibility/cmod/V2d/C0/run_i1g_instrumented.py",
+      "reproducibility/cmod/V2d/C1/run_i1g_instrumented.py",
+      "reproducibility/cmod/V2d/C2/run_i1g_instrumented.py",
+      "reproducibility/cmod/V2d/C3/run_i1g_instrumented.py",
+      "reproducibility/cmod/V2d/C4/run_i1g_instrumented.py",
+      "reproducibility/cmod/V2e/H2/run_i1g_instrumented.py",
+      "reproducibility/cmod/V2e/H3/run_i1g_instrumented.py",
+      "reproducibility/cmod/V2e/H4/run_i1g_instrumented.py",
+      "reproducibility/cmod/V2e/analyze_v2e.py",
+      "scripts/reproduce_cmod.py"
+    ],
+    "repository_documentation_and_provenance": [
+      ".gitattributes",
+      "docs/cmod_reproducibility.md",
+      "reproducibility/cmod/provenance/j8d_worktree.patch",
+      "reproducibility/cmod/provenance/j9_worktree.patch",
+      "reproducibility/cmod/provenance/provenance.json",
+      "reproducibility/staging_manifest.json"
+    ]
+  },
+  "proposed_file_count": 93,
+  "proposed_bytes": 2532785,
+  "files": [
+    {
+      "path": "reproducibility/cmod/V2c/H0/run_i1g_instrumented.py",
+      "bytes": 32776,
+      "category": "execution_instrumentation_and_analysis_scripts"
+    },
+    {
+      "path": "reproducibility/cmod/V2c/H1/run_i1g_instrumented.py",
+      "bytes": 32776,
+      "category": "execution_instrumentation_and_analysis_scripts"
+    },
+    {
+      "path": "reproducibility/cmod/V2c/H2/run_i1g_instrumented.py",
+      "bytes": 41313,
+      "category": "execution_instrumentation_and_analysis_scripts"
+    },
+    {
+      "path": "reproducibility/cmod/V2c/H3/run_i1g_instrumented.py",
+      "bytes": 32776,
+      "category": "execution_instrumentation_and_analysis_scripts"
+    },
+    {
+      "path": "reproducibility/cmod/V2c/H4/run_i1g_instrumented.py",
+      "bytes": 32776,
+      "category": "execution_instrumentation_and_analysis_scripts"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C0/run_i1g_instrumented.py",
+      "bytes": 32729,
+      "category": "execution_instrumentation_and_analysis_scripts"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C1/run_i1g_instrumented.py",
+      "bytes": 32729,
+      "category": "execution_instrumentation_and_analysis_scripts"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C2/run_i1g_instrumented.py",
+      "bytes": 41266,
+      "category": "execution_instrumentation_and_analysis_scripts"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C3/run_i1g_instrumented.py",
+      "bytes": 32729,
+      "category": "execution_instrumentation_and_analysis_scripts"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C4/run_i1g_instrumented.py",
+      "bytes": 32729,
+      "category": "execution_instrumentation_and_analysis_scripts"
+    },
+    {
+      "path": "reproducibility/cmod/V2e/H2/run_i1g_instrumented.py",
+      "bytes": 48953,
+      "category": "execution_instrumentation_and_analysis_scripts"
+    },
+    {
+      "path": "reproducibility/cmod/V2e/H3/run_i1g_instrumented.py",
+      "bytes": 40416,
+      "category": "execution_instrumentation_and_analysis_scripts"
+    },
+    {
+      "path": "reproducibility/cmod/V2e/H4/run_i1g_instrumented.py",
+      "bytes": 40416,
+      "category": "execution_instrumentation_and_analysis_scripts"
+    },
+    {
+      "path": "reproducibility/cmod/V2e/analyze_v2e.py",
+      "bytes": 14934,
+      "category": "execution_instrumentation_and_analysis_scripts"
+    },
+    {
+      "path": "scripts/reproduce_cmod.py",
+      "bytes": 5430,
+      "category": "execution_instrumentation_and_analysis_scripts"
+    },
+    {
+      "path": "KN1DPy/create_shifted_maxwellian.py",
+      "bytes": 48265,
+      "category": "production_numerical_code"
+    },
+    {
+      "path": "KN1DPy/distribution_integration.py",
+      "bytes": 56042,
+      "category": "production_numerical_code"
+    },
+    {
+      "path": "KN1DPy/interp_fvrvxx.py",
+      "bytes": 38144,
+      "category": "production_numerical_code"
+    },
+    {
+      "path": "KN1DPy/kinetic_h.py",
+      "bytes": 93632,
+      "category": "production_numerical_code"
+    },
+    {
+      "path": "KN1DPy/kinetic_h2.py",
+      "bytes": 107263,
+      "category": "production_numerical_code"
+    },
+    {
+      "path": "KN1DPy/kinetic_mesh.py",
+      "bytes": 18360,
+      "category": "production_numerical_code"
+    },
+    {
+      "path": "KN1DPy/kn1d.py",
+      "bytes": 46715,
+      "category": "production_numerical_code"
+    },
+    {
+      "path": "KN1DPy/make_dvr_dvx.py",
+      "bytes": 6850,
+      "category": "production_numerical_code"
+    },
+    {
+      "path": "KN1DPy/rates/adas/adas_ionisation.py",
+      "bytes": 5387,
+      "category": "production_numerical_code"
+    },
+    {
+      "path": "KN1DPy/utils.py",
+      "bytes": 12139,
+      "category": "production_numerical_code"
+    },
+    {
+      "path": "KN1DPy/velocity_grid_diagnostics.py",
+      "bytes": 5168,
+      "category": "production_numerical_code"
+    },
+    {
+      "path": ".gitattributes",
+      "bytes": 166,
+      "category": "repository_documentation_and_provenance"
+    },
+    {
+      "path": "docs/cmod_reproducibility.md",
+      "bytes": 6406,
+      "category": "repository_documentation_and_provenance"
+    },
+    {
+      "path": "reproducibility/cmod/provenance/j8d_worktree.patch",
+      "bytes": 109186,
+      "category": "repository_documentation_and_provenance"
+    },
+    {
+      "path": "reproducibility/cmod/provenance/j9_worktree.patch",
+      "bytes": 120466,
+      "category": "repository_documentation_and_provenance"
+    },
+    {
+      "path": "reproducibility/cmod/provenance/provenance.json",
+      "bytes": 2435,
+      "category": "repository_documentation_and_provenance"
+    },
+    {
+      "path": "reproducibility/staging_manifest.json",
+      "bytes": 20593,
+      "category": "repository_documentation_and_provenance"
+    },
+    {
+      "path": "reproducibility/cmod/V2c/H0/case_metadata.json",
+      "bytes": 447,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2c/H0/config.toml",
+      "bytes": 439,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2c/H0/resolved_configuration.json",
+      "bytes": 35586,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2c/H0/run_configuration.json",
+      "bytes": 27705,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2c/H1/case_metadata.json",
+      "bytes": 447,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2c/H1/config.toml",
+      "bytes": 439,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2c/H1/resolved_configuration.json",
+      "bytes": 35586,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2c/H1/run_configuration.json",
+      "bytes": 27705,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2c/H2/case_metadata.json",
+      "bytes": 448,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2c/H2/config.toml",
+      "bytes": 440,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2c/H2/resolved_configuration.json",
+      "bytes": 35589,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2c/H2/run_configuration.json",
+      "bytes": 27705,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2c/H3/case_metadata.json",
+      "bytes": 449,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2c/H3/config.toml",
+      "bytes": 441,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2c/H3/resolved_configuration.json",
+      "bytes": 35592,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2c/H3/run_configuration.json",
+      "bytes": 27705,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2c/H4/case_metadata.json",
+      "bytes": 449,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2c/H4/config.toml",
+      "bytes": 441,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2c/H4/resolved_configuration.json",
+      "bytes": 35592,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2c/H4/run_configuration.json",
+      "bytes": 27705,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C0/case_metadata.json",
+      "bytes": 447,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C0/config.toml",
+      "bytes": 413,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C0/resolved_configuration.json",
+      "bytes": 35591,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C0/run_configuration.json",
+      "bytes": 27705,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C1/case_metadata.json",
+      "bytes": 447,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C1/config.toml",
+      "bytes": 413,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C1/resolved_configuration.json",
+      "bytes": 35591,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C1/run_configuration.json",
+      "bytes": 27705,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C2/case_metadata.json",
+      "bytes": 448,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C2/config.toml",
+      "bytes": 414,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C2/resolved_configuration.json",
+      "bytes": 35594,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C2/run_configuration.json",
+      "bytes": 27705,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C3/case_metadata.json",
+      "bytes": 449,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C3/config.toml",
+      "bytes": 415,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C3/resolved_configuration.json",
+      "bytes": 35597,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C3/run_configuration.json",
+      "bytes": 27705,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C4/case_metadata.json",
+      "bytes": 449,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C4/config.toml",
+      "bytes": 415,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C4/resolved_configuration.json",
+      "bytes": 35597,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2d/C4/run_configuration.json",
+      "bytes": 27705,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2e/H2/case_metadata.json",
+      "bytes": 329,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2e/H2/config.toml",
+      "bytes": 440,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2e/H2/resolved_configuration.json",
+      "bytes": 35589,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2e/H2/run_configuration.json",
+      "bytes": 27705,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2e/H3/case_metadata.json",
+      "bytes": 449,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2e/H3/config.toml",
+      "bytes": 441,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2e/H3/resolved_configuration.json",
+      "bytes": 35592,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2e/H3/run_configuration.json",
+      "bytes": 27705,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2e/H4/case_metadata.json",
+      "bytes": 449,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2e/H4/config.toml",
+      "bytes": 441,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2e/H4/resolved_configuration.json",
+      "bytes": 35592,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/V2e/H4/run_configuration.json",
+      "bytes": 27705,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/reference/center/KN1D_H.npz",
+      "bytes": 122718,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/reference/center/KN1D_H2.npz",
+      "bytes": 302912,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "reproducibility/cmod/reference/center/KN1D_mesh.npz",
+      "bytes": 17092,
+      "category": "reproducible_simulation_inputs_and_configurations"
+    },
+    {
+      "path": "tests/numerics/test_collision_conservation_diagnostics.py",
+      "bytes": 2967,
+      "category": "tests"
+    },
+    {
+      "path": "tests/numerics/test_kinetic_transport.py",
+      "bytes": 20698,
+      "category": "tests"
+    },
+    {
+      "path": "tests/numerics/test_mesh_remapping.py",
+      "bytes": 25192,
+      "category": "tests"
+    },
+    {
+      "path": "tests/numerics/test_num009_density_rescaling.py",
+      "bytes": 12165,
+      "category": "tests"
+    },
+    {
+      "path": "tests/test_adas_ionisation.py",
+      "bytes": 1604,
+      "category": "tests"
+    },
+    {
+      "path": "tests/test_kn1d_iteration_limit.py",
+      "bytes": 1320,
+      "category": "tests"
+    }
+  ],
+  "excluded_local_items": [
+    "KN1DPy.zip",
+    "scripts.zip",
+    "tests.zip",
+    "task_BC_review.txt",
+    "scripts/f2d2_* assessment scripts",
+    "Results/** generated outputs except the three packaged CENTER baseline NPZ reference inputs"
+  ]
+}

@@ -59,35 +59,49 @@ class VSpace_Differentials:
             or np.iscomplexobj(vx)
         ):
             raise ValueError("vr and vx must contain finite real numeric values")
+        vr = np.asarray(vr, dtype=float)
+        vx = np.asarray(vx, dtype=float)
         if not np.all(np.isfinite(vr)) or not np.all(np.isfinite(vx)):
             raise ValueError("vr and vx must contain only finite values")
-        if np.any(np.diff(vr) <= 0.0):
-            raise ValueError("vr must be strictly increasing")
-        if np.any(np.diff(vx) <= 0.0):
-            raise ValueError("vx must be strictly increasing")
+        dvr_nodes = np.diff(vr)
+        dvx_nodes = np.diff(vx)
+        if not np.all(np.isfinite(dvr_nodes)) or np.any(dvr_nodes <= 0.0):
+            raise ValueError("vr must be strictly increasing with finite spacing")
+        if not np.all(np.isfinite(dvx_nodes)) or np.any(dvx_nodes <= 0.0):
+            raise ValueError("vx must be strictly increasing with finite spacing")
         if np.any(vr <= 0.0):
             raise ValueError("vr nodes must be strictly positive")
         if not np.any(vx < 0.0) or not np.any(vx > 0.0):
             raise ValueError("vx must contain both negative and positive nodes")
 
         # --- Calculations for r-dimension ---
-        vr_extend = np.append(vr, 2*vr[-1] - vr[-2])
-        vr_mid = np.concatenate(([0.0], 0.5*(vr_extend + np.roll(vr_extend, -1)))) #midpoints between each value in vr
+        with np.errstate(over="ignore", invalid="ignore"):
+            vr_extend = np.append(vr, 2*vr[-1] - vr[-2])
+            vr_mid = np.concatenate(([0.0], 0.5*(vr_extend + np.roll(vr_extend, -1))))
+            self.vr_right_bound = vr_mid[1:vr.size+1]
+            self.vr_left_bound = np.copy(vr_mid[0:vr.size])
+            self.dvr = self.vr_right_bound - self.vr_left_bound
+            self.dvr_vol = np.pi*(self.vr_right_bound**2-self.vr_left_bound**2)
+            self.dvr_vol_h_order = (4/3)*np.pi*(
+                self.vr_right_bound**3-self.vr_left_bound**3
+            )
 
-        self.vr_right_bound = vr_mid[1:vr.size+1]
-        self.vr_left_bound = np.copy(vr_mid[0:vr.size])
-        self.dvr = self.vr_right_bound - self.vr_left_bound
-
-        self.dvr_vol = np.pi * (self.vr_right_bound**2 - self.vr_left_bound**2)
-        self.dvr_vol_h_order = (4/3)*np.pi*(self.vr_right_bound**3 - self.vr_left_bound**3)
-
-
-        # --- Calculations for x-dimension ---
-        vx_extend = np.concatenate(([2*vx[0] - vx[1]], vx, [2*vx[-1] - vx[-2]]))
-
-        self.vx_right_bound = 0.5*(np.roll(vx_extend, -1) + vx_extend)[1:vx.size+1]
-        self.vx_left_bound =  0.5*(np.roll(vx_extend,  1) + vx_extend)[1:vx.size+1]
-        self.dvx = self.vx_right_bound - self.vx_left_bound
+            # --- Calculations for x-dimension ---
+            vx_extend = np.concatenate(([2*vx[0]-vx[1]], vx, [2*vx[-1]-vx[-2]]))
+            self.vx_right_bound = 0.5*(np.roll(vx_extend, -1)+vx_extend)[1:vx.size+1]
+            self.vx_left_bound = 0.5*(np.roll(vx_extend, 1)+vx_extend)[1:vx.size+1]
+            self.dvx = self.vx_right_bound-self.vx_left_bound
+        if (
+            not all(np.all(np.isfinite(value)) for value in (
+                self.vr_left_bound, self.vr_right_bound, self.dvr,
+                self.dvr_vol, self.dvr_vol_h_order, self.vx_left_bound,
+                self.vx_right_bound, self.dvx,
+            ))
+            or np.any(self.dvr <= 0.0)
+            or np.any(self.dvr_vol <= 0.0)
+            or np.any(self.dvx <= 0.0)
+        ):
+            raise ValueError("velocity grid produces nonfinite or nonpositive cell geometry")
 
 
         # --- volume calculation ---

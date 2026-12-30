@@ -355,3 +355,155 @@ def test_combined_source_loss_converges_under_spatial_refinement():
             maximum_errors[index + 1] < maximum_errors[index]
             for index in range(len(maximum_errors) - 1)
         )
+from importlib import import_module
+
+
+@pytest.mark.parametrize("solver_name", ["H", "H2"])
+@pytest.mark.parametrize("method", ["center", "pchip"])
+def test_signed_generation_density_preserved_and_zero_lines_skipped(monkeypatch, solver_name, method):
+    module = import_module("KN1DPy.kinetic_h" if solver_name == "H" else "KN1DPy.kinetic_h2")
+    solver_type = KineticH if solver_name == "H" else KineticH2
+    solver = solver_type.__new__(solver_type)
+    solver.nvr, solver.nvx, solver.nx = VR.size, VX.size, 3
+    solver.mesh = SimpleNamespace(vr=VR, vx=VX, Tnorm=1.0, Ti=np.ones(3))
+    solver.vth, solver.mu = 2.0, 2
+    solver.dvr_vol = VSpace_Differentials(VR, VX).dvr_vol
+    solver.dvx = VSpace_Differentials(VR, VX).dvx
+    solver.vdiff = VSpace_Differentials(VR, VX)
+    solver.distribution_integration = method
+    solver._pchip_maxwellian_cache = None
+    solver._debrief_msg = lambda *_args, **_kwargs: None
+    solver.vxi = np.zeros(3)
+    solver.COLLISIONS = (
+        SimpleNamespace(H_H_EL=True, H_P_EL=True, H2_H_EL=False)
+        if solver_name == "H"
+        else SimpleNamespace(H2_H2_EL=True, H2_P_EL=True, H2_H_EL=False)
+    )
+    generation_density = np.array([-2.0, 0.0, 3.0])
+    generation = np.empty((VR.size, VX.size, 3))
+    generation[:, :, 0] = -1.0
+    generation[:, :, 1] = 0.0
+    generation[:, :, 2] = 1.5
+    if solver_name == "H":
+        target_density = generation_density.copy()
+    else:
+        target_density = generation_density.copy()
+
+    def moments(line, *_args, **kwargs):
+        assert kwargs["method"] == method
+        density = 2.0 * line[0, 0]
+        return {
+            "density": density,
+            "axial_flux": 0.5 * density,
+            "total_random_energy": 0.75 * density,
+        }
+
+    captured = []
+
+    def maxwellian(_vr, _vx, temperature, drift, *_args, **_kwargs):
+        captured.append((np.array(temperature), np.array(drift)))
+        return np.ones((VR.size, VX.size, 3))
+
+    monkeypatch.setattr(module, "integrate_distribution_moments", moments)
+    monkeypatch.setattr(module, "create_shifted_maxwellian", maxwellian)
+    result = (
+        solver._compute_mh_values(generation, target_density)
+        if solver_name == "H"
+        else solver._compute_mh_values(generation, target_density)
+    )
+    distributions = (result.H_H, result.H_P) if solver_name == "H" else (result.H2_H2, result.H2_P)
+    assert len(captured) == 2
+    expected_drifts = (
+        ([1.0, 0.0, 1.0], [0.5, 0.0, 0.5])
+        if solver_name == "H"
+        else ([1.0, 0.0, 1.0], [2.0 / 3.0, 0.0, 2.0 / 3.0])
+    )
+    for (temperature, drift), expected_drift in zip(captured, expected_drifts):
+        assert temperature.shape == (3,)
+        np.testing.assert_allclose(drift, expected_drift)
+        assert temperature[0] == pytest.approx(temperature[2])
+    for distribution in distributions:
+        assert np.all(distribution[:, :, 0] == -2.0)
+        assert np.all(distribution[:, :, 1] == 0.0)
+        assert np.all(distribution[:, :, 2] == 3.0)
+
+
+@pytest.mark.parametrize("solver_name", ["H", "H2"])
+def test_background_moments_retain_negative_density_without_normalizing(monkeypatch, solver_name):
+    module = import_module("KN1DPy.kinetic_h" if solver_name == "H" else "KN1DPy.kinetic_h2")
+    solver_type = KineticH if solver_name == "H" else KineticH2
+    solver = solver_type.__new__(solver_type)
+    solver.nx = 2
+    solver.mesh = SimpleNamespace(vr=VR, vx=VX)
+    solver.dvr_vol = VSpace_Differentials(VR, VX).dvr_vol
+    solver.dvx = VSpace_Differentials(VR, VX).dvx
+    solver.vdiff = VSpace_Differentials(VR, VX)
+    solver.distribution_integration = "center"
+    solver.vth, solver.mu = 1.0, 2
+    solver._debrief_msg = lambda *_args, **_kwargs: None
+    moments = SimpleNamespace(nH=np.zeros(2), VxH=np.zeros(2), TH=np.ones(2))
+    if solver_name == "H":
+        solver.H2_Moments = SimpleNamespace(nH2=np.zeros(2), VxH2=np.zeros(2), TH2=np.ones(2))
+    else:
+        solver.H_Moments = moments
+    distribution = np.zeros((VR.size, VX.size, 2))
+    distribution[:, :, 0] = -1.0
+
+    def negative_moments(line, *_args, **_kwargs):
+        if not np.any(line):
+            return {"density": 0.0, "axial_flux": 0.0}
+        return {"density": -2.0, "axial_flux": -0.5}
+
+    monkeypatch.setattr(module, "integrate_distribution_moments", negative_moments)
+    if solver_name == "H":
+        solver._compute_fh2_moments(distribution)
+        background = solver.H2_Moments
+        density_name, drift_name, temperature_name = "nH2", "VxH2", "TH2"
+    else:
+        solver._compute_fh_moments(distribution)
+        background = solver.H_Moments
+        density_name, drift_name, temperature_name = "nH", "VxH", "TH"
+    assert getattr(background, density_name)[0] == -2.0
+    assert getattr(background, drift_name)[0] == 0.0
+    assert getattr(background, temperature_name)[0] == 1.0
+
+
+@pytest.mark.parametrize("solver_name", ["H", "H2"])
+def test_elastic_frequency_activation_uses_profile_level_positive_condition(monkeypatch, solver_name):
+    module = import_module("KN1DPy.kinetic_h" if solver_name == "H" else "KN1DPy.kinetic_h2")
+    solver_type = KineticH if solver_name == "H" else KineticH2
+    solver = solver_type.__new__(solver_type)
+    solver.nvr, solver.nvx, solver.nx = VR.size, VX.size, 2
+    solver.COLLISIONS = SimpleNamespace(H_P_EL=True, H2_H_EL=True, H_H_EL=True,
+                                        H2_P_EL=True, H2_H2_EL=True)
+    monkeypatch.setattr(module, "integrate_distribution_moments", lambda *_a, **_k: pytest.fail("moments should not run"))
+    result = solver._compute_omega_values(np.ones((VR.size, VX.size, 2)), np.array([1.0, -0.1]))
+    fields = (
+        (result.H_H, result.H_P, result.H_H2)
+        if solver_name == "H"
+        else (result.H2_H2, result.H2_P, result.H2_H)
+    )
+    assert all(np.all(value == 0.0) for value in fields)
+
+
+def test_atomic_h2_activity_mask_still_limits_only_h_h2_frequency(monkeypatch):
+    import KN1DPy.kinetic_h as module
+
+    solver = KineticH.__new__(KineticH)
+    solver.nvr, solver.nvx, solver.nx = VR.size, VX.size, 3
+    solver.mesh = SimpleNamespace(vr=VR, vx=VX)
+    solver.vth = 1.0
+    solver.dvr_vol = VSpace_Differentials(VR, VX).dvr_vol
+    solver.dvx = VSpace_Differentials(VR, VX).dvx
+    solver.vdiff = VSpace_Differentials(VR, VX)
+    solver.distribution_integration = "center"
+    solver.DeltaVx_tol = 1e-8
+    solver.vxi = np.zeros(3)
+    solver._debrief_msg = lambda *_args, **_kwargs: None
+    solver.COLLISIONS = SimpleNamespace(H_P_EL=False, H2_H_EL=True, H_H_EL=False)
+    solver.H2_Moments = SimpleNamespace(nH2=np.array([10.0, 0.0, 2.0]), VxH2=np.zeros(3))
+    solver.Internal = SimpleNamespace(Alpha_H_H2=np.ones((VR.size, VX.size, 3)))
+    result = solver._compute_omega_values(np.ones((VR.size, VX.size, 3)), np.ones(3))
+    assert result.H_H2[0] > 0.0
+    assert result.H_H2[1] == 0.0
+    assert result.H_H2[2] > 0.0

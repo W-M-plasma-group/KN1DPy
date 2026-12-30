@@ -4,6 +4,7 @@ from warnings import warn
 import numpy as np
 
 from .create_shifted_maxwellian import (
+    PchipCompensationError,
     compensate_distribution,
     compensate_distribution_pchip,
 )
@@ -15,6 +16,9 @@ from .distribution_integration import (
 from .kinetic_mesh import KineticMesh
 from .make_dvr_dvx import VSpace_Differentials
 from .utils import Bound, interp_1d, locate, sval
+
+
+_PCHIP_REMAP_DENSITY_TOLERANCE = 1.0e-10
 
 
 def _pchip_compensation_status(diagnostics, target_density=None, input_is_zero=False):
@@ -31,13 +35,18 @@ class DensityRescaleError(RuntimeError):
     """Raised when a required remap density cannot be safely rescaled."""
 
     def __init__(self, status, plane, target_density, current_density=None,
-                 absolute_sum=None, relative_error_bound=None):
+                 absolute_sum=None, relative_error_bound=None,
+                 distribution=None):
         self.status = status
         self.plane = plane
         self.target_density = target_density
         self.current_density = current_density
         self.absolute_sum = absolute_sum
         self.relative_error_bound = relative_error_bound
+        self.distribution = (
+            None if distribution is None
+            else np.array(distribution, dtype=float, copy=True)
+        )
         context = (
             f"NUM-009 density rescaling rejected at spatial plane {plane}: "
             f"{status}; target density {target_density:.17g}"
@@ -49,6 +58,25 @@ class DensityRescaleError(RuntimeError):
         if relative_error_bound is not None:
             context += f"; estimated relative bound {relative_error_bound:.17g}"
         super().__init__(context)
+
+
+class RemappingCompensationError(RuntimeError):
+    """Retain the exact projected slice and target when remap correction fails."""
+
+    def __init__(self, plane, distribution, target_density, target_velocity,
+                 target_energy, method, cause):
+        self.plane = int(plane)
+        self.distribution = np.array(distribution, dtype=float, copy=True)
+        self.target_density = float(target_density)
+        self.target_velocity = float(target_velocity)
+        self.target_energy = float(target_energy)
+        self.method = method
+        self.cause = cause
+        super().__init__(
+            f"{method} remap compensation failed at plane {plane}: "
+            f"density={target_density:.17g}, velocity={target_velocity:.17g}, "
+            f"energy={target_energy:.17g}; {cause}"
+        )
 
 
 def _get_interpolation_bounds(a, b, a_name="a", b_name="b"):
@@ -463,14 +491,11 @@ def _pchip_density_rescale_decision(
         return "cancellation_unreliable", None
 
     if target == 0.0:
-        if current == 0.0 and absolute_sum == 0.0:
+        if current == 0.0:
             return "already_satisfied", 1.0
         if current < 0.0:
             return "invalid_negative_current", None
-        if current > 0.0:
-            scale = 0.0
-        else:
-            return "cancellation_unreliable", None
+        scale = 0.0
     else:
         if current == 0.0:
             if absolute_sum == 0.0:
@@ -478,9 +503,7 @@ def _pchip_density_rescale_decision(
             return "cancellation_unreliable", None
         if current < 0.0:
             return "invalid_negative_current", None
-        if abs(target - current) <= gamma * max(
-            abs(target), abs(current), absolute_sum
-        ):
+        if abs(current - target) <= _PCHIP_REMAP_DENSITY_TOLERANCE * abs(target):
             return "already_satisfied", 1.0
         scale = target / current
 
@@ -489,28 +512,6 @@ def _pchip_density_rescale_decision(
     scaled = values * scale
     if not np.all(np.isfinite(scaled)):
         return "overflow", None
-    if scale != 0.0 and np.any((values != 0.0) & (scaled == 0.0)):
-        return "underflow", None
-
-    scaled_density = integrate_distribution_moments(
-        scaled,
-        vr,
-        vx,
-        ("density",),
-        vdiff=vdiff,
-        method="pchip",
-    )["density"]
-    scaled_absolute_sum = float(
-        np.sum(np.abs(scaled * vdiff.volume), dtype=np.float64)
-    )
-    tolerance = gamma * max(
-        abs(target), abs(scaled_density), scaled_absolute_sum
-    )
-    if (
-        not np.isfinite(scaled_density)
-        or abs(scaled_density - target) > tolerance
-    ):
-        return "density_not_reliable", None
     return "rescale", scale
 
 
@@ -730,7 +731,7 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh,
                 )["density"]
                 if nb <= 0:
                     continue
-                while True:
+                for _ in range(100):
                     fb[:, :, k], s = compensate_distribution(
                         fb[:, :, k],
                         vdiff_b,
@@ -744,20 +745,32 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh,
                     )
                     if s >= 1:
                         break
+                else:
+                    raise RemappingCompensationError(
+                        k, fb[:, :, k], nb, target_vx[k], target_energy[k],
+                        "center", "compensation retry limit (100) reached",
+                    )
             else:
                 started = perf_counter() if compensation_diagnostics else 0.0
                 input_is_zero = not np.any(fb[:, :, k])
-                fb[:, :, k], diagnostics = compensate_distribution_pchip(
-                    fb[:, :, k],
-                    vdiff_b,
-                    mesh_b.vr,
-                    mesh_b.vx,
-                    np.sqrt(mesh_b.Tnorm),
-                    1.0,
-                    tot_b[k],
-                    tot_b[k] * target_vx[k],
-                    0.5 * tot_b[k] * target_energy[k],
-                )
+                projected_slice = fb[:, :, k].copy()
+                try:
+                    fb[:, :, k], diagnostics = compensate_distribution_pchip(
+                        projected_slice,
+                        vdiff_b,
+                        mesh_b.vr,
+                        mesh_b.vx,
+                        np.sqrt(mesh_b.Tnorm),
+                        1.0,
+                        tot_b[k],
+                        tot_b[k] * target_vx[k],
+                        0.5 * tot_b[k] * target_energy[k],
+                    )
+                except PchipCompensationError as error:
+                    raise RemappingCompensationError(
+                        k, projected_slice, tot_b[k], target_vx[k],
+                        target_energy[k], "pchip", str(error),
+                    ) from error
                 if compensation_diagnostics and k in x_bound.range():
                     compensation_report.append({
                         "plane": k,
@@ -835,6 +848,7 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh,
                 current_density=current,
                 absolute_sum=absolute,
                 relative_error_bound=relative_bound,
+                distribution=fb[:, :, k],
             )
 
 

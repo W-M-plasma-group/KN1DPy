@@ -327,7 +327,6 @@ def compensate_distribution(f_slice, vdiff, vr, vx, vth, target_vx, target_energ
                 vth_scalar = (target_vx - vx_moment - TB1[ib]*vrvx_scalar) / TA1
 
             do_break = (vth_scalar*sign[ia] > 0) and (vrvx_scalar*sign[ib] > 0)
-                #End While Loops
             if do_break:
                 break
         if do_break:
@@ -404,6 +403,14 @@ def compensate_distribution_pchip(
     if target_density < 0.0 or target_kinetic_energy < 0.0:
         raise ValueError("Target density and kinetic energy must be nonnegative")
     nonnegative_input = bool(np.all(distribution >= 0.0))
+    def density_within_tolerance(density):
+        if not np.isfinite(density):
+            return False
+        scale = max(abs(target_density), abs(float(density)))
+        if scale == 0.0:
+            return True
+        return abs(float(density) - target_density) <= tolerance * scale
+
     if maxwellian_parameters is not None:
         if len(maxwellian_parameters) != 2:
             raise ValueError("maxwellian_parameters must contain (a, u)")
@@ -663,8 +670,11 @@ def compensate_distribution_pchip(
         for column in range(2):
             offset.fill(0.0)
             offset[column] = finite_difference_step
+            plus_parameters = parameters + offset
             try:
-                _, _, residual_plus = evaluate(parameters + offset)
+                if plus_parameters[column] == parameters[column]:
+                    raise _InadmissibleMaxwellianTrial
+                _, _, residual_plus = evaluate(plus_parameters)
                 solver_counts["jacobian_residual_evaluations"] += 1
             except _InadmissibleMaxwellianTrial:
                 residual_plus = None
@@ -674,19 +684,25 @@ def compensate_distribution_pchip(
                         residual_plus - residual
                     ) / finite_difference_step
                     continue
+                minus_parameters = parameters - offset
                 try:
-                    _, _, residual_minus = evaluate(parameters - offset)
+                    if minus_parameters[column] == parameters[column]:
+                        raise _InadmissibleMaxwellianTrial
+                    _, _, residual_minus = evaluate(minus_parameters)
                     solver_counts["jacobian_residual_evaluations"] += 1
                 except _InadmissibleMaxwellianTrial:
                     raise solver_error(
-                        "PCHIP compensation has no admissible finite-difference trial",
+                        "PCHIP compensation has no representable finite-difference trial",
                         iterations,
                     )
                 jacobian[:, column] = (residual - residual_minus) / finite_difference_step
                 continue
 
+            minus_parameters = parameters - offset
             try:
-                _, _, residual_minus = evaluate(parameters - offset)
+                if minus_parameters[column] == parameters[column]:
+                    raise _InadmissibleMaxwellianTrial
+                _, _, residual_minus = evaluate(minus_parameters)
                 solver_counts["jacobian_residual_evaluations"] += 1
             except _InadmissibleMaxwellianTrial:
                 residual_minus = None
@@ -726,6 +742,8 @@ def compensate_distribution_pchip(
         for backtrack in range(21):
             fraction = 0.5**backtrack
             trial_parameters = parameters + fraction * update
+            if np.array_equal(trial_parameters, parameters):
+                continue
             solver_counts["line_search_evaluations"] += 1
             try:
                 trial_distribution, trial_moments, trial_residual = evaluate(
@@ -747,9 +765,11 @@ def compensate_distribution_pchip(
                 iterations=0,
                 pchip_reconstructions=reconstruction_count,
             ) from error
-        density_residual = current_moments["density"] / target_density - 1.0
+        density_matches = density_within_tolerance(
+            current_moments["density"]
+        )
         residual_norm = float(np.linalg.norm(residual, ord=np.inf))
-        if max(abs(density_residual), residual_norm) <= tolerance:
+        if density_matches and residual_norm <= tolerance:
             return current_distribution, PchipCompensationDiagnostics(
                 iterations=0,
                 pchip_reconstructions=reconstruction_count,
@@ -763,7 +783,14 @@ def compensate_distribution_pchip(
             )
         if residual_norm <= tolerance:
             normalization_factor = target_density / current_moments["density"]
-            return current_distribution * normalization_factor, PchipCompensationDiagnostics(
+            normalized_distribution = current_distribution * normalization_factor
+            if not np.all(np.isfinite(normalized_distribution)):
+                raise PchipCompensationError(
+                    "Density-normalized warm start is nonfinite",
+                    iterations=0,
+                    pchip_reconstructions=reconstruction_count,
+                )
+            return normalized_distribution, PchipCompensationDiagnostics(
                 iterations=0,
                 pchip_reconstructions=reconstruction_count,
                 center_seed_scale=1.0,
@@ -777,9 +804,9 @@ def compensate_distribution_pchip(
     else:
         original_moments, original_residual = evaluate_candidate(distribution)
         original_density = original_moments["density"]
-        density_residual = original_density / target_density - 1.0
+        density_matches = density_within_tolerance(original_density)
         residual_norm = float(np.linalg.norm(original_residual, ord=np.inf))
-        if max(abs(density_residual), residual_norm) <= tolerance:
+        if density_matches and residual_norm <= tolerance:
             return distribution.copy(), PchipCompensationDiagnostics(
                 iterations=0,
                 pchip_reconstructions=reconstruction_count,
@@ -791,7 +818,14 @@ def compensate_distribution_pchip(
             )
         if residual_norm <= tolerance:
             normalization_factor = target_density / original_density
-            return distribution * normalization_factor, PchipCompensationDiagnostics(
+            normalized_distribution = distribution * normalization_factor
+            if not np.all(np.isfinite(normalized_distribution)):
+                raise PchipCompensationError(
+                    "Density-normalized input is nonfinite",
+                    iterations=0,
+                    pchip_reconstructions=reconstruction_count,
+                )
+            return normalized_distribution, PchipCompensationDiagnostics(
                 iterations=0,
                 pchip_reconstructions=reconstruction_count,
                 center_seed_scale=1.0,
@@ -857,6 +891,14 @@ def compensate_distribution_pchip(
         raise PchipCompensationError("PCHIP compensation violated input positivity")
     if not np.all(np.isfinite(compensated)):
         raise PchipCompensationError("Compensated distribution is nonfinite")
+    # Positive uniform scaling preserves the normalized PCHIP moments; avoid
+    # rebuilding the hybrid reconstruction solely to recheck roundoff-level drift.
+    final_residual = residual
+    if np.linalg.norm(final_residual, ord=np.inf) > tolerance:
+        raise solver_error(
+            "Final normalized PCHIP distribution does not meet moment tolerance",
+            iterations,
+        )
 
     diagnostics = PchipCompensationDiagnostics(
         iterations=iterations,
@@ -940,12 +982,41 @@ def create_shifted_maxwellian(
     distribution_integration = validate_distribution_integration_method(
         distribution_integration
     )
+    vr = np.asarray(vr, dtype=float)
+    vx = np.asarray(vx, dtype=float)
+    Tmaxwell = np.atleast_1d(np.asarray(Tmaxwell, dtype=float))
+    vx_shift = np.atleast_1d(np.asarray(vx_shift, dtype=float))
+    if vr.ndim != 1 or vx.ndim != 1 or vr.size < 2 or vx.size < 2:
+        raise ValueError("vr and vx must be one-dimensional grids with at least two nodes")
+    if not np.all(np.isfinite(vr)) or not np.all(np.isfinite(vx)):
+        raise ValueError("Velocity grids must contain only finite values")
+    if Tmaxwell.ndim != 1 or vx_shift.ndim != 1:
+        raise ValueError("Tmaxwell and vx_shift must be scalars or one-dimensional arrays")
+    if not np.all(np.isfinite(Tmaxwell)) or not np.all(np.isfinite(vx_shift)):
+        raise ValueError("Maxwellian temperatures and drift velocities must be finite")
+    try:
+        Tmaxwell, vx_shift = np.broadcast_arrays(Tmaxwell, vx_shift)
+    except ValueError as error:
+        raise ValueError("Tmaxwell and vx_shift must have compatible lengths") from error
+    if not np.isfinite(Tnorm) or Tnorm <= 0.0:
+        raise ValueError("Tnorm must be finite and strictly positive")
+    if not np.isfinite(mu) or mu <= 0 or not np.isfinite(mol) or mol <= 0:
+        raise ValueError("mu and mol must be finite and strictly positive")
     maxwell = np.zeros((vr.size, vx.size, vx_shift.size), float)
     vth = np.sqrt(2*CONST.Q*Tnorm / (mu*CONST.H_MASS)) #Thermal Velocity
 
     # Reuse fixed velocity-grid differentials when the caller already owns them.
     if vdiff is None:
         vdiff = VSpace_Differentials(vr, vx)
+    elif (
+        np.shape(vdiff.dvr_vol) != (vr.size,)
+        or np.shape(vdiff.dvx) != (vx.size,)
+        or not np.all(np.isfinite(vdiff.dvr_vol))
+        or not np.all(np.isfinite(vdiff.dvx))
+        or np.any(np.asarray(vdiff.dvr_vol) <= 0.0)
+        or np.any(np.asarray(vdiff.dvx) <= 0.0)
+    ):
+        raise ValueError("vdiff must contain finite positive geometry matching vr and vx")
 
     target_energy = np.zeros(vx_shift.size)
     temperature_limit = None

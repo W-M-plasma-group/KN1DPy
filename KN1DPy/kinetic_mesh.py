@@ -105,8 +105,24 @@ class KineticMesh:
                 f"expected one of {', '.join(VALID_H2_RATE_OPTIONS)}."
             )
 
-        if E0 is None:
-            E0 = np.array([0.0])
+        x, Ti, Te, n, PipeDia = (
+            np.asarray(value, dtype=float) for value in (x, Ti, Te, n, PipeDia)
+        )
+        if x.ndim != 1 or x.size < 2 or not np.all(np.isfinite(x)) or np.any(np.diff(x) <= 0.0):
+            raise ValueError("x must be a finite, strictly increasing one-dimensional grid")
+        if any(value.shape != x.shape or not np.all(np.isfinite(value)) for value in (Ti, Te, n, PipeDia)):
+            raise ValueError("Ti, Te, n, and PipeDia must be finite profiles matching x")
+        if np.any(Ti <= 0.0) or np.any(Te <= 0.0) or np.any(n < 0.0) or np.any(PipeDia < 0.0):
+            raise ValueError("Temperatures must be positive; density and PipeDia must be nonnegative")
+        if not np.isfinite(mu) or mu <= 0.0:
+            raise ValueError("mu must be finite and strictly positive")
+        if not np.isfinite(fctr) or fctr <= 0.0:
+            raise ValueError("fctr must be finite and strictly positive")
+        if isinstance(nv, (bool, np.bool_)) or not isinstance(nv, (int, np.integer)) or nv < 1:
+            raise ValueError("nv must be a positive integer")
+        E0 = np.array([0.0]) if E0 is None else np.asarray(E0, dtype=float)
+        if E0.ndim != 1 or not np.all(np.isfinite(E0)):
+            raise ValueError("E0 must be a one-dimensional array of finite energies")
 
         #Get mesh size from config file (should be passed as inputs!)
         #cfg = get_config(config_path) if isinstance(config_path, str) else {}
@@ -260,7 +276,12 @@ class KineticMesh:
                 ) + gamma_wall
 
         # Compute local maximum grid spacing dx_max = 2
-        dx_max = np.minimum(fctr*0.8*(2*vth*min(vr)/react_rate), 0.02*fctr)
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+            dx_max = np.minimum(fctr*0.8*(2*vth*min(vr)/react_rate), 0.02*fctr)
+        if not np.all(np.isfinite(dx_max)) or np.any(dx_max <= 0.0):
+            raise ValueError("Spatial mesh spacing estimate must be finite and positive")
+        if not np.isfinite(xmax) or xmax <= xmin:
+            raise ValueError("Spatial mesh extent must be finite and positive")
 
         # Construct xH Axis
         xpt = xmax
@@ -268,15 +289,17 @@ class KineticMesh:
 
         while xpt > xmin:
             xH = np.concatenate([np.array([xpt]), xH])
-            dxpt1 = interp_1d(xfine, dx_max, xpt, fill_value="extrapolate")
+            dxpt1 = float(interp_1d(xfine, dx_max, xpt, fill_value="extrapolate"))
             dxpt2 = np.copy(dxpt1)
             xpt_test = xpt - dxpt1
             if xpt_test > xmin:
-                dxpt2 = interp_1d(xfine, dx_max, xpt_test, fill_value="extrapolate")
+                dxpt2 = float(interp_1d(xfine, dx_max, xpt_test, fill_value="extrapolate"))
 
-            dxpt = min([dxpt1, dxpt2])
-
-            xpt -= dxpt
+            dxpt = min(dxpt1, dxpt2)
+            next_xpt = xpt - dxpt
+            if not np.isfinite(dxpt) or dxpt <= 0.0 or next_xpt >= xpt:
+                raise RuntimeError("Spatial mesh generation stagnated at a nonpositive or unrepresentable step")
+            xpt = next_xpt
         xH = np.concatenate([np.array([xmin]), xH[0:np.size(xH) - 1]])
 
 
@@ -338,18 +361,25 @@ class KineticMesh:
                 after applying Tmax
         '''
 
-        if E0 is None:
-            E0 = np.array([0.0])
-
-        Ti = np.array(Ti)
-        Ti = np.concatenate([Ti, E0[E0>0]])
+        if isinstance(nv, (bool, np.bool_)) or not isinstance(nv, (int, np.integer)) or nv < 1:
+            raise ValueError("nv must be a positive integer")
+        Ti = np.asarray(Ti, dtype=float)
+        E0 = np.array([0.0]) if E0 is None else np.asarray(E0, dtype=float)
+        if Ti.ndim != 1 or Ti.size == 0 or not np.all(np.isfinite(Ti)) or np.any(Ti <= 0.0):
+            raise ValueError("Ti must be a nonempty one-dimensional array of finite positive temperatures")
+        if E0.ndim != 1 or not np.all(np.isfinite(E0)):
+            raise ValueError("E0 must be a one-dimensional array of finite energies")
+        if not np.isfinite(Tmax):
+            raise ValueError("Tmax must be finite")
+        temperature_samples = np.concatenate((Ti, E0[E0 > 0.0]))
         if Tmax > 0:
-            ii = np.where(Ti < Tmax)
-            Ti = Ti[ii]
+            temperature_samples = temperature_samples[temperature_samples < Tmax]
+        if temperature_samples.size == 0:
+            raise ValueError("Tmax filtering removed every temperature sample")
 
-        maxTi = Ti.max()
-        minTi = Ti.min()
-        Tnorm = np.nanmean(Ti)
+        maxTi = temperature_samples.max()
+        minTi = temperature_samples.min()
+        Tnorm = np.mean(temperature_samples)
         vmax = 3.5
         if (maxTi-minTi) <= (0.1*maxTi):
             v = (np.arange(nv+1)*vmax) / nv
@@ -358,11 +388,12 @@ class KineticMesh:
             b = vmax / (nv*(nv + g))
             v = (g*b)*np.arange(nv+1) + b*(np.arange(nv+1)**2)
 
-        # Option: add velocity bins corresponding to E0
-        v0 = 0
-        for k in range(np.size(E0)):
-            if E0[k] > 0.0:
-                v0 = np.sqrt(E0[k]/Tnorm)
+        # Option: add velocity bins corresponding to E0 without duplicate nodes.
+        for energy in E0:
+            if energy > 0.0:
+                v0 = np.sqrt(energy/Tnorm)
+                if np.any(v == v0):
+                    continue
                 ii = np.argwhere(v > v0).T[0]
                 if np.size(ii) > 0:
                     v = np.concatenate([v[0:ii[0]], [v0], v[ii[0]:]])

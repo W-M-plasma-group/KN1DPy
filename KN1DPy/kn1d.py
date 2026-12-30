@@ -91,6 +91,10 @@ class KN1DResults:
     piH_zz_pchip: NDArray | None = None
     qxH_pchip: NDArray | None = None
     qxH_total_pchip: NDArray | None = None
+    coupled_convergence_status: str = "not_run"
+    coupled_iterations: int = 0
+    coupled_density_residual: float = np.nan
+    coupled_wall_residual: float = np.nan
 
 
 def coupled_wall_particle_balance(
@@ -118,24 +122,32 @@ def coupled_wall_particle_balance(
     source_integral = float(source_integral)
     wall_source_integral = float(wall_source_integral)
     prescribed_molecular_incoming_flux = float(prescribed_molecular_incoming_flux)
+    inputs = np.array((source_integral, wall_source_integral, prescribed_molecular_incoming_flux))
+    if not np.all(np.isfinite(inputs)):
+        raise ValueError("Wall particle-balance source terms must be finite")
     total_source = source_integral + wall_source_integral
-    albedo = (
-        molecular_outgoing_flux/molecular_incoming_flux
-        if molecular_incoming_flux != 0.0
-        else 0.0
-    )
+
+    def ratio(numerator, denominator, name):
+        if denominator == 0.0:
+            if numerator == 0.0:
+                return 0.0
+            raise ValueError(f"Cannot compute wall particle balance: zero {name} denominator")
+        value = numerator/denominator
+        if not np.isfinite(value):
+            raise ValueError(f"Wall particle-balance {name} is nonfinite")
+        return float(value)
+
+    albedo = ratio(molecular_outgoing_flux, molecular_incoming_flux, "albedo")
     molecular_net_flux = molecular_incoming_flux-molecular_outgoing_flux
-    epsilon = np.divide(2.0*molecular_outgoing_flux, total_source)
-    alpha_plus_one_rh0_dis = np.divide(
-        atomic_outgoing_flux,
-        (1.0 - 0.5*epsilon)*total_source + molecular_incoming_flux,
-    )
+    epsilon = ratio(2.0*molecular_outgoing_flux, total_source, "source normalization")
+    alpha_denominator = (1.0-0.5*epsilon)*total_source+molecular_incoming_flux
+    alpha_plus_one_rh0_dis = ratio(atomic_outgoing_flux, alpha_denominator, "atomic normalization")
     hydrogen_wall_residual = 2.0*molecular_net_flux-atomic_outgoing_flux
-    d_eh_d_si = -epsilon-alpha_plus_one_rh0_dis*(1.0 - 0.5*epsilon)
-    delta_si = np.divide(-hydrogen_wall_residual, d_eh_d_si)
-    normalized_hydrogen_wall_residual = np.divide(
-        np.abs(hydrogen_wall_residual),
-        np.max(np.abs(np.array([2.0*molecular_net_flux, atomic_outgoing_flux]))),
+    d_eh_d_si = -epsilon-alpha_plus_one_rh0_dis*(1.0-0.5*epsilon)
+    delta_si = ratio(-hydrogen_wall_residual, d_eh_d_si, "source update")
+    residual_scale = np.max(np.abs(np.array([2.0*molecular_net_flux, atomic_outgoing_flux])))
+    normalized_hydrogen_wall_residual = ratio(
+        np.abs(hydrogen_wall_residual), residual_scale, "normalized residual"
     )
     return dict(
         molecular_incoming_flux=molecular_incoming_flux,
@@ -622,7 +634,12 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
     print(prompt+"Satisfaction condition: ", truncate)
 
 
+    if isinstance(max_iter, (bool, np.bool_)) or not isinstance(max_iter, (int, np.integer)) or max_iter < 1:
+        raise ValueError("max_iter must be a positive integer")
     counter = 0
+    coupled_convergence_status = "iteration_limit"
+    coupled_density_residual = np.inf
+    coupled_wall_residual = np.inf
     EH_hist = np.array([0.0])
     SI_hist = np.array([0.0])
     grid_evolution_diagnostics = []
@@ -742,6 +759,7 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
 
         # Option: print normalized flux error
         nEH = particle_balance["nEH"]
+        coupled_wall_residual = float(nEH)
         if debrief and compute_errors:
             print(prompt, 'Normalized Hydrogen Flux Error: ', sval(nEH))
 
@@ -764,19 +782,30 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
                 print(prompt, 'Normalized H2 <-> H Momentum Transfer Error: ', sval(nDRx))
 
 
-        Delta_nH2 = np.abs(kh2_results.nH2 - nH2_saved)
-        nDelta_nH2 = np.max(Delta_nH2/np.max(kh2_results.nH2))
+        Delta_nH2 = np.abs(kh2_results.nH2-nH2_saved)
+        density_change = float(np.max(Delta_nH2))
+        density_scale = float(np.max(np.abs(kh2_results.nH2)))
+        coupled_density_residual = (
+            density_change/density_scale if density_scale > 0.0
+            else (0.0 if density_change == 0.0 else np.inf)
+        )
+        density_converged = (
+            density_change == 0.0 if density_scale == 0.0
+            else density_change <= truncate*density_scale
+        )
         if debrief:
-            print(prompt, 'Maximum Normalized change in nH2: ', sval(nDelta_nH2))
+            print(prompt, 'Maximum Normalized change in nH2: ', sval(coupled_density_residual))
 
-        if nDelta_nH2 <= truncate:
-            # Stop Iteration
+        if density_converged:
+            coupled_convergence_status = "density_converged"
             break
 
         if counter >= max_iter:
+            coupled_convergence_status = "iteration_limit"
             print(
                 prompt + f'WARNING: fH/fH2 loop reached {max_iter} iterations without '
-                f'converging: nDelta_nH2 = {nDelta_nH2:.3e} (truncate = {truncate:.1e})'
+                f'converging: nDelta_nH2 = {coupled_density_residual:.3e} '
+                f'(truncate = {truncate:.1e})'
             )
             break
 
@@ -1056,6 +1085,10 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
 
                           GammaHLim,
                           distribution_integration=selected_integration,
+                          coupled_convergence_status=coupled_convergence_status,
+                          coupled_iterations=counter,
+                          coupled_density_residual=float(coupled_density_residual),
+                          coupled_wall_residual=float(coupled_wall_residual),
                           nH2_pchip=(pchip_h2['n'] if pchip_h2 is not None else None),
                           GammaxH2_pchip=(pchip_h2['Gammax'] if pchip_h2 is not None else None),
                           VxH2_pchip=(pchip_h2['Vx'] if pchip_h2 is not None else None),

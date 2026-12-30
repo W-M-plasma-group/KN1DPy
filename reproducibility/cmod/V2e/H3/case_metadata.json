@@ -1,0 +1,21 @@
+{
+  "case": "H3",
+  "configured_mesh_sizes": {
+    "H": 14,
+    "H2": 12
+  },
+  "prescribed_molecular_energy_nodes_eV": [
+    0.003,
+    0.01,
+    0.03,
+    0.1,
+    0.3,
+    1.0,
+    3.0
+  ],
+  "config_path": "config.toml",
+  "physical_input_snapshot": "run_configuration.json",
+  "git_branch": "numerical-robustness",
+  "git_commit": "536cc3f08a647165e859124fed45006e4e9156d4",
+  "wall_temperature_eV": 0.025248945278829992
+}

@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import warnings
 
 import numpy as np
@@ -9,6 +9,7 @@ from .distribution_integration import (
     integrate_center_distribution,
     integrate_distribution_moments,
     integrate_half_space_flux,
+    relative_particle_conservation_error,
     total_kinetic_energy_flux,
     validate_distribution_integration_method,
 )
@@ -154,7 +155,8 @@ class KineticH:
                  return_gen0: bool = False, return_all_generations: bool = False,
                  return_fH_gen0: bool = False,
                  distribution_integration: str = "center",
-                 grid_spacing_policy: str = "raise"):
+                 grid_spacing_policy: str = "raise",
+                 max_seed_iter: int = 100):
         '''
         Parameters
         ----------
@@ -196,7 +198,7 @@ class KineticH:
 
         # Configuration Options
         self.config = config
-        self.COLLISIONS = coll_config if isinstance(coll_config, KHCollisions) else KHCollisions()
+        self.COLLISIONS = replace(coll_config) if isinstance(coll_config, KHCollisions) else KHCollisions()
         self.original_H2_H_EL = self.COLLISIONS.H2_H_EL
         self.ion_rate_option = config.ion_rate if isinstance(config, KHConfig) else 'adas'
         self.recomb_rate_option = config.recomb_rate if isinstance(config, KHConfig) else None
@@ -234,10 +236,13 @@ class KineticH:
 
         # Run Settings
         self.debrief = debrief
+        if isinstance(max_seed_iter, (bool, np.bool_)) or not isinstance(max_seed_iter, (int, np.integer)) or max_seed_iter < 1:
+            raise ValueError("max_seed_iter must be a positive integer")
         self.truncate = truncate
         self.max_gen = max_gen
+        self.max_seed_iter = int(max_seed_iter)
         self.ni_correct = ni_correct
-        self.compute_errors = (compute_errors and debrief)
+        self.compute_errors = bool(compute_errors)
         self.recomb = recomb
         self.debug = debug
         self.return_gen0 = return_gen0
@@ -394,11 +399,13 @@ class KineticH:
             THP = np.full(nx, 1.0)
         if fH is None:
             fH = np.zeros((nvr,nvx,nx))
+        fH = np.array(fH, dtype=float, copy=True)
+        fH2 = np.array(fH2, dtype=float, copy=True)
         self._test_input_parameters(fH2, fSH, nHP, THP, fH)
 
         # If fH2 is zero, then turn off elastic H2 <-> H collisions
         self.COLLISIONS.H2_H_EL = self.original_H2_H_EL
-        if np.sum(fH2) <= 0:
+        if not np.any(fH2 != 0.0):
             self.COLLISIONS.H2_H_EL = False
 
         # Scale input molecular distribution function to agree with desired flux
@@ -422,7 +429,7 @@ class KineticH:
         gamma_wall = np.zeros((nvr,nvx,nx))
         for k in range(nx):
             if self.mesh.PipeDia[k] > 0:
-                gamma_wall[:,:,k] = 2*self.mesh.vr / self.mesh.PipeDia[k]
+                gamma_wall[:,:,k] = 2*self.mesh.vr[:, None] / self.mesh.PipeDia[k]
 
 
         # --- Iteration ---
@@ -447,11 +454,11 @@ class KineticH:
 
         # --- Save input Variables ---
 
-        self.Input.fH2_s = fH2
-        self.Input.fSH_s = fSH
-        self.Input.nHP_s = nHP
-        self.Input.THP_s = THP
-        self.Input.fH_s = fH
+        self.Input.fH2_s = np.array(fH2, copy=True)
+        self.Input.fSH_s = np.array(fSH, copy=True)
+        self.Input.nHP_s = np.array(nHP, copy=True)
+        self.Input.THP_s = np.array(THP, copy=True)
+        self.Input.fH_s = np.array(fH, copy=True)
 
 
         self._debrief_msg("Finished", 0)
@@ -481,8 +488,9 @@ class KineticH:
         NHG = np.zeros((nx,self.max_gen+1))
         fHG_gen0 = None  # captured below if self.return_fH_gen0 -- always reflects the
                          # LAST outer (fH_iterate) pass, same convention as NHG/nH_gen0
+        seed_iteration = 0
         while True:
-
+            seed_iteration += 1
             nH_input = np.copy(nH)
 
 
@@ -542,9 +550,23 @@ class KineticH:
             if fH_iterate:
                 # Compute 'seed error': Delta_nHs=(|nHs-nH|)/max(nH)
                 # If Delta_nHs is less than 10*truncate then stop iterating fH
-                self.Internal.Delta_nHs = np.max(np.abs(nH_input - nH)) / np.max(nH)
-                if self.Internal.Delta_nHs <= 10*self.truncate:
+                seed_scale = np.max(nH)
+                seed_change = np.max(np.abs(nH_input-nH))
+                self.Internal.Delta_nHs = (
+                    seed_change/seed_scale if seed_scale != 0.0
+                    else (0.0 if seed_change == 0.0 else np.inf)
+                )
+                seed_converged = (
+                    seed_change == 0.0 if seed_scale == 0.0
+                    else self.Internal.Delta_nHs <= 10*self.truncate
+                )
+                if seed_converged:
                     break
+                if seed_iteration >= self.max_seed_iter:
+                    raise RuntimeError(
+                        f"Kinetic_H: seed iteration did not converge after {self.max_seed_iter} passes; "
+                        f"relative density change={self.Internal.Delta_nHs:.6g}"
+                    )
             else:
                 break  # No outer iteration needed when fH_iterate=False
 
@@ -582,6 +604,8 @@ class KineticH:
         igen = 0
         while True:
 
+            if not np.any(fHG != 0.0):
+                break
             if igen >= self.max_gen:
                 raise Exception(
                     f'Kinetic_H: failed to converge after {self.max_gen} generations. '
@@ -637,8 +661,18 @@ class KineticH:
 
             # Compute 'generation error': Delta_nHG=max(NHG(*,igen)/max(nH))
             # and decide if another generation should be computed
-            Delta_nHG = np.max(NHG[:,igen] / np.max(nH))
-            if (Delta_nHG < self.truncate) or (fH_iterate and (Delta_nHG < 0.003*self.Internal.Delta_nHs)):
+            generation_scale = np.max(nH)
+            if generation_scale == 0.0:
+                generation_small = np.max(NHG[:,igen]) == 0.0
+                seed_small = False
+            else:
+                generation_delta = np.max(NHG[:,igen] / generation_scale)
+                generation_small = generation_delta < self.truncate
+                seed_small = (
+                    fH_iterate
+                    and generation_delta < 0.003*self.Internal.Delta_nHs
+                )
+            if generation_small or seed_small:
                 # If fH 'seed' is being iterated, then do another generation until the 'generation error'
                 # is less than 0.003 times the 'seed error' or is less than TRUNCATE
                 break
@@ -678,10 +712,10 @@ class KineticH:
             self.Output.piH_yy[k] = moments["radial_second"]
             qxH[k] = qxH_coef*moments["axial_energy_flux"]
 
-        VxH = GammaxH/nH
+        VxH = np.divide(GammaxH, nH, out=np.zeros_like(nH), where=nH != 0.0)
         VxH_vth = VxH/self.vth
         vr2vx2_ran = vr[:,None,None]**2 + (vx[None,:,None] - VxH_vth[None,None,:])**2
-        TH = pH/nH
+        TH = np.divide(pH, nH, out=np.zeros_like(nH), where=nH != 0.0)
         self.Output.piH_xx = piH_coef*self.Output.piH_xx - pH
         self.Output.piH_yy = 0.5*piH_coef*self.Output.piH_yy - pH
         self.Output.piH_zz = np.copy(self.Output.piH_yy)
@@ -712,7 +746,9 @@ class KineticH:
                 fSH[:,:,k], vr, vx, ("density",),
                 dvr_vol=dvr_vol, dvx=dvx, vdiff=vdiff, method=method,
             )["density"]
-            SideWallH[k] = integrate_center_distribution(gamma_wall[:,:,k]*fH[:,:,k], dvr_vol, dvx)
+            SideWallH[k] = self.vth*integrate_center_distribution(
+                gamma_wall[:,:,k]*fH[:,:,k], dvr_vol, dvx
+            )
 
             if self.COLLISIONS.H_P_CX:
                 CCX = self.vth*(Beta_CX_sum[:,:,k] - self.Internal.Alpha_CX[:,:,k]*fH[:,:,k])
@@ -783,14 +819,18 @@ class KineticH:
         Omega_H_H2 = np.zeros(nx)
         Omega_H_H = np.zeros(nx)
 
-        # Compute Omega values if nH is non-zero
-        if np.any(nH <= 0):
+        if not np.all(np.isfinite(nH)) or np.any(nH <= 0.0):
             return CollisionType(Omega_H_H, Omega_H_P, Omega_H_H2)
+        active = np.arange(nx)
+        h2_moments = getattr(self, "H2_Moments", None)
+        molecular_density = getattr(h2_moments, "nH2", np.zeros(nx))
+        wall_density = molecular_density[0] if molecular_density.size else 0.0
+        active_h2 = np.flatnonzero(molecular_density > 1.0e-10 * wall_density)
 
         # Compute VxH
         VxH = np.zeros(nx)
         if self.COLLISIONS.H_P_EL or self.COLLISIONS.H2_H_EL or self.COLLISIONS.H_H_EL:
-            for k in range(nx):
+            for k in active:
                 moments = integrate_distribution_moments(
                     fH[:,:,k], self.mesh.vr, self.mesh.vx, ("axial_flux",),
                     dvr_vol=self.dvr_vol, dvx=self.dvx, vdiff=self.vdiff,
@@ -801,20 +841,20 @@ class KineticH:
         #	Compute Omega_H_P for present fH and Alpha_H_P if H_P elastic collisions are included
         if self.COLLISIONS.H_P_EL:
             self._debrief_msg('Computing Omega_H_P', 1)
-            for k in range(nx):
+            for k in active:
                 DeltaVx = (VxH[k] - self.vxi[k]) / self.vth
                 MagDeltaVx = np.maximum(abs(DeltaVx), self.DeltaVx_tol)
-                DeltaVx = np.sign(DeltaVx)*MagDeltaVx
+                DeltaVx = np.copysign(MagDeltaVx, DeltaVx)
                 Omega_H_P[k] = np.sum(self.dvr_vol*((self.Internal.Alpha_H_P[:,:,k]*fH[:,:,k]) @ self.dvx)) / (nH[k]*DeltaVx)
             Omega_H_P = np.maximum(Omega_H_P, 0)
 
         #	Compute Omega_H_H2 for present fH and Alpha_H_H2 if H_H2 elastic collisions are included
         if self.COLLISIONS.H2_H_EL:
             self._debrief_msg('Computing Omega_H_H2', 1)
-            for k in range(nx):
+            for k in np.intersect1d(active, active_h2, assume_unique=True):
                 DeltaVx = (VxH[k] - self.H2_Moments.VxH2[k]) / self.vth
                 MagDeltaVx = np.maximum(abs(DeltaVx), self.DeltaVx_tol)
-                DeltaVx = np.sign(DeltaVx)*MagDeltaVx
+                DeltaVx = np.copysign(MagDeltaVx, DeltaVx)
                 Omega_H_H2[k] = np.sum(self.dvr_vol*((self.Internal.Alpha_H_H2[:,:,k]*fH[:,:,k]) @ self.dvx)) / (nH[k]*DeltaVx)
             Omega_H_H2 = np.maximum(Omega_H_H2, 0)
 
@@ -825,20 +865,20 @@ class KineticH:
             Wperp_paraH = np.zeros(nx)
             if self.distribution_integration == "center":
                 if np.sum(self.Internal.MH_H_sum) <= 0:
-                    for k in range(nx):
+                    for k in active:
                         # Preserve the historical CENTER expression, including its velocity-unit convention.
                         vr2_2vx_ran2 = self.mesh.vr[:,None]**2 - 2*(self.mesh.vx[None,:]-VxH[k])**2
                         Wperp_paraH[k] = np.sum(
                             self.dvr_vol*((vr2_2vx_ran2*fH[:,:,k]) @ self.dvx)
                         )/nH[k]
                 else:
-                    for k in range(nx):
+                    for k in active:
                         M_fH = self.Internal.MH_H_sum[:,:,k]-fH[:,:,k]
                         Wperp_paraH[k] = -np.sum(
                             self.dvr_vol*((self.vr2_2vx2_2D*M_fH) @ self.dvx)
                         )/nH[k]
             else:
-                for k in range(nx):
+                for k in active:
                     moment_distribution = fH[:,:,k]
                     sign = 1.0
                     if np.sum(self.Internal.MH_H_sum) > 0:
@@ -855,11 +895,11 @@ class KineticH:
                         moments["radial_second"]-2*moments["axial_second_centered"]
                     )/nH[k]
 
-            for k in range(nx):
+            for k in active:
                 Work = fH[:,:,k].reshape((nvr*nvx), order='F')
                 Alpha_H_H = (self.Internal.SIG_H_H @ Work).reshape((nvr,nvx), order='F')
                 MagWpp = np.maximum(np.abs(Wperp_paraH[k]), self.Wpp_tol)
-                Wpp = np.sign(Wperp_paraH[k])*MagWpp
+                Wpp = np.copysign(MagWpp, Wperp_paraH[k])
                 Omega_H_H[k] = np.sum(self.dvr_vol*((Alpha_H_H*Work.reshape((nvr,nvx), order='F')) @ self.dvx)) / (nH[k]*Wpp)
             Omega_H_H = np.maximum(Omega_H_H, 0)
 
@@ -954,6 +994,8 @@ class KineticH:
 
             # Compute VxHG, THG from one selected-method grouped moment evaluation.
             for k in range(self.nx):
+                if not np.any(fH[:,:,k] != 0.0):
+                    continue
                 moments = integrate_distribution_moments(
                     fH[:,:,k], self.mesh.vr, self.mesh.vx,
                     ("density", "axial_flux", "total_random_energy"),
@@ -962,6 +1004,10 @@ class KineticH:
                     reference_velocity=None,
                 )
                 density = moments["density"]
+                if not np.isfinite(density):
+                    raise ValueError("Atomic neutral density must be finite")
+                if density == 0.0:
+                    continue
                 VxHG[k] = self.vth*moments["axial_flux"]/density
                 THG[k] = (
                     self.mu*CONST.H_MASS*self.vth**2*moments["total_random_energy"]
@@ -987,14 +1033,15 @@ class KineticH:
                 MH_P = Maxwell*nH
 
             if self.COLLISIONS.H2_H_EL:
-
                 self._debrief_msg('Computing MH_H2', 1)
-
-                # Compute MH_H2
-                vx_shift = (VxHG + 2*self.H2_Moments.VxH2) / 3
-                Tmaxwell = THG + (4/9)*(self.H2_Moments.TH2 - THG + 2*self.mu*CONST.H_MASS*((self.H2_Moments.VxH2 - VxHG)**2) / (6*CONST.Q))
-                Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, Tmaxwell, vx_shift, self.mu, 1, self.mesh.Tnorm, distribution_integration=self.distribution_integration, vdiff=self.vdiff, compensation_cache=self._pchip_maxwellian_cache, compensation_context=f"H.mh.g{generation}.H_H2", cache_solution=False)
-                MH_H2 = Maxwell*nH
+                molecular_density = self.H2_Moments.nH2
+                wall_density = molecular_density[0] if molecular_density.size else 0.0
+                active_h2 = np.flatnonzero(molecular_density > 1.0e-10 * wall_density)
+                for k in active_h2:
+                    vx_shift = (VxHG[k] + 2*self.H2_Moments.VxH2[k]) / 3
+                    Tmaxwell = THG[k] + (4/9)*(self.H2_Moments.TH2[k] - THG[k] + 2*self.mu*CONST.H_MASS*((self.H2_Moments.VxH2[k] - VxHG[k])**2) / (6*CONST.Q))
+                    Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, Tmaxwell, vx_shift, self.mu, 1, self.mesh.Tnorm, distribution_integration=self.distribution_integration, vdiff=self.vdiff, compensation_cache=self._pchip_maxwellian_cache, compensation_context=f"H.mh.g{generation}.H_H2.x{k}", cache_solution=False)
+                    MH_H2[:,:,k] = np.asarray(Maxwell).reshape(self.nvr, self.nvx)*nH[k]
 
         return CollisionType(MH_H, MH_P, MH_H2)
 
@@ -1031,7 +1078,9 @@ class KineticH:
                 raise ValueError("Cannot normalize atomic boundary with zero or nonfinite incoming flux")
             ratio = target_flux/gamma_input
             self.fHBC_input = self.fHBC_input*ratio
-        if abs(ratio - 1) > 0.01*self.truncate:
+        if target_flux == 0.0 or abs(target_flux-gamma_input) > (
+            0.01*self.truncate*gamma_input
+        ):
             self.fHBC = self.fHBC_input
 
 
@@ -1043,11 +1092,22 @@ class KineticH:
         self._init_grid()
         self._init_protons()
         self._init_sigv()
-        self._init_v_v2()
-        self._init_sig_cx()
-        self._init_sig_h_h()
-        self._init_sig_h_h2()
-        self._init_sig_h_p()
+        needs_cx_kernel = self.COLLISIONS.H_P_CX and (
+            not self.COLLISIONS.SIMPLE_CX or self.CI_Test
+        )
+        needs_h_h_kernel = self.COLLISIONS.H_H_EL
+        needs_h_h2_kernel = self.COLLISIONS.H2_H_EL
+        needs_h_p_kernel = self.COLLISIONS.H_P_EL
+        if needs_cx_kernel or needs_h_h_kernel or needs_h_h2_kernel or needs_h_p_kernel:
+            self._init_v_v2()
+            if needs_cx_kernel:
+                self._init_sig_cx()
+            if needs_h_h_kernel:
+                self._init_sig_h_h()
+            if needs_h_h2_kernel:
+                self._init_sig_h_h2()
+            if needs_h_p_kernel:
+                self._init_sig_h_p()
 
         return
 
@@ -1326,15 +1386,15 @@ class KineticH:
         if (self.Input.fH_s is not None) and  np.array_equal(self.Input.fH_s, fH):
             New_H_Seed = False
 
-        # Reset H2 Moments
-        self.H2_Moments.nH2 = np.zeros(self.nx)
-        self.H2_Moments.VxH2 = np.zeros(self.nx)
-        self.H2_Moments.TH2 = np.full(self.nx, 1.0)
+        if New_fH2:
+            self.H2_Moments.nH2 = np.zeros(self.nx)
+            self.H2_Moments.VxH2 = np.zeros(self.nx)
+            self.H2_Moments.TH2 = np.full(self.nx, 1.0)
 
         if New_H_Seed:
             self.Internal.MH_H_sum = np.zeros((self.nvr,self.nvx,self.nx))
             self.Internal.Delta_nHs = 1
-        if New_fH2 and (np.sum(fH2) > 0.0):
+        if New_fH2 and np.any(fH2 != 0.0):
             self._compute_fh2_moments(fH2)
         if New_Molecular_Ions:
             self._compute_ni(nHP)
@@ -1367,13 +1427,17 @@ class KineticH:
 
         # Compute x flow velocity and temperature of molecular species
         for k in range(self.nx):
+            if not np.any(fH2[:,:,k] != 0.0):
+                continue
             base_moments = integrate_distribution_moments(
                 fH2[:,:,k], self.mesh.vr, self.mesh.vx, ("density", "axial_flux"),
                 dvr_vol=self.dvr_vol, dvx=self.dvx,
                 vdiff=self.vdiff, method=self.distribution_integration,
             )
             self.H2_Moments.nH2[k] = base_moments["density"]
-            if self.H2_Moments.nH2[k] <= 0:
+            if not np.isfinite(self.H2_Moments.nH2[k]):
+                raise ValueError("Molecular neutral density must be finite")
+            if self.H2_Moments.nH2[k] <= 0.0:
                 continue
             self.H2_Moments.VxH2[k] = self.vth*base_moments["axial_flux"] / self.H2_Moments.nH2[k]
             reference_velocity = self.H2_Moments.VxH2[k]/self.vth
@@ -1496,7 +1560,10 @@ class KineticH:
         #   already been computed with the present input parameters
 
         self.Internal.Alpha_H_H2 = np.zeros((self.nvr,self.nvx,self.nx))
-        for k in range(self.nx):
+        molecular_density = self.H2_Moments.nH2
+        wall_density = molecular_density[0] if molecular_density.size else 0.0
+        active_h2 = np.flatnonzero(molecular_density > 1.0e-10 * wall_density)
+        for k in active_h2:
             Work = fH2[:,:,k].reshape((self.nvr*self.nvx), order='F')
             self.Internal.Alpha_H_H2[:,:,k] = (self.Internal.SIG_H_H2 @ Work).reshape(self.Internal.Alpha_H_H2[:,:,k].shape, order='F')
 
@@ -1566,6 +1633,9 @@ class KineticH:
         self.Errors.CX_error = np.zeros(self.nx)
         self.Errors.H_H_error = np.zeros((self.nx, 3))
         H_H2_error = np.zeros((self.nx, 3))
+        molecular_density = getattr(getattr(self, "H2_Moments", None), "nH2", np.zeros(self.nx))
+        molecular_wall_density = molecular_density[0] if molecular_density.size else 0.0
+        molecular_active = molecular_density > 1.0e-10 * molecular_wall_density
         H_P_error = np.zeros((self.nx, 3))
         max_H_H_error = np.zeros(3)
         max_H_H2_error = np.zeros(3)
@@ -1578,9 +1648,12 @@ class KineticH:
         #	Test conservation of particles for charge exchange operator
         if self.COLLISIONS.H_P_CX:
             for k in range(self.nx):
-                CX_A = np.sum(self.dvr_vol*((self.Internal.Alpha_CX[:,:,k]*results.fH[:,:,k]) @ self.dvx))
-                CX_B = np.sum(self.dvr_vol*(Beta_CX_sum[:,:,k] @ self.dvx))
-                self.Errors.CX_error[k] = np.abs(CX_A - CX_B) / np.max(np.abs(np.array([CX_A, CX_B])))
+                self.Errors.CX_error[k] = relative_particle_conservation_error(
+                    Beta_CX_sum[:,:,k],
+                    self.Internal.Alpha_CX[:,:,k]*results.fH[:,:,k],
+                    self.mesh.vr, self.mesh.vx, vdiff=self.vdiff,
+                    method=self.distribution_integration,
+                )
 
         #	Test conservation of particles, x momentum, and total energy of elastic collision operators
         for m in range(0, 3):
@@ -1591,25 +1664,49 @@ class KineticH:
                     TfH = np.sum(self.dvr_vol*((self.Internal.vr2vx2[:,:,k]*results.fH[:,:,k]) @ self.dvx))
 
                 if self.COLLISIONS.H_H_EL:
-                    if m < 2:
-                        TH_H = np.sum(self.dvr_vol*(m_sums.H_H[:,:,k] @ (self.dvx*(self.mesh.vx**m))))
+                    if m == 0:
+                        self.Errors.H_H_error[k,m] = relative_particle_conservation_error(
+                            collision_freqs.H_H[k]*m_sums.H_H[:,:,k],
+                            collision_freqs.H_H[k]*results.fH[:,:,k],
+                            self.mesh.vr, self.mesh.vx, vdiff=self.vdiff,
+                            method=self.distribution_integration,
+                        )
                     else:
-                        TH_H = np.sum(self.dvr_vol*((self.Internal.vr2vx2[:,:,k]*m_sums.H_H[:,:,k]) @ self.dvx))
-                    self.Errors.H_H_error[k,m] = np.abs(TfH - TH_H) / np.max(np.abs(np.array([TfH, TH_H])))
+                        if m == 1:
+                            TH_H = np.sum(self.dvr_vol*(m_sums.H_H[:,:,k] @ (self.dvx*self.mesh.vx)))
+                        else:
+                            TH_H = np.sum(self.dvr_vol*((self.Internal.vr2vx2[:,:,k]*m_sums.H_H[:,:,k]) @ self.dvx))
+                        self.Errors.H_H_error[k,m] = np.abs(TfH - TH_H) / np.max(np.abs(np.array([TfH, TH_H])))
 
-                if self.COLLISIONS.H2_H_EL:
-                    if m < 2:
-                        TH_H2 = np.sum(self.dvr_vol*(m_sums.H_H2[:,:,k] @ (self.dvx*(self.mesh.vx**m))))
+                if self.COLLISIONS.H2_H_EL and molecular_active[k]:
+                    if m == 0:
+                        H_H2_error[k,m] = relative_particle_conservation_error(
+                            collision_freqs.H_H2[k]*m_sums.H_H2[:,:,k],
+                            collision_freqs.H_H2[k]*results.fH[:,:,k],
+                            self.mesh.vr, self.mesh.vx, vdiff=self.vdiff,
+                            method=self.distribution_integration,
+                        )
                     else:
-                        TH_H2 = np.sum(self.dvr_vol*((self.Internal.vr2vx2[:,:,k]*m_sums.H_H2[:,:,k]) @ self.dvx))
-                    H_H2_error[k,m] = np.abs(TfH - TH_H2) / np.max(np.abs(np.array([TfH, TH_H2])))
+                        if m == 1:
+                            TH_H2 = np.sum(self.dvr_vol*(m_sums.H_H2[:,:,k] @ (self.dvx*self.mesh.vx)))
+                        else:
+                            TH_H2 = np.sum(self.dvr_vol*((self.Internal.vr2vx2[:,:,k]*m_sums.H_H2[:,:,k]) @ self.dvx))
+                        H_H2_error[k,m] = np.abs(TfH - TH_H2) / np.max(np.abs(np.array([TfH, TH_H2])))
 
                 if self.COLLISIONS.H_P_EL:
-                    if m < 2:
-                        TH_P = np.sum(self.dvr_vol*(m_sums.H_P[:,:,k] @ (self.dvx*(self.mesh.vx**m))))
+                    if m == 0:
+                        H_P_error[k,m] = relative_particle_conservation_error(
+                            collision_freqs.H_P[k]*m_sums.H_P[:,:,k],
+                            collision_freqs.H_P[k]*results.fH[:,:,k],
+                            self.mesh.vr, self.mesh.vx, vdiff=self.vdiff,
+                            method=self.distribution_integration,
+                        )
                     else:
-                        TH_P = np.sum(self.dvr_vol*((self.Internal.vr2vx2[:,:,k]*m_sums.H_P[:,:,k]) @ self.dvx))
-                    H_P_error[k,m] = np.abs(TfH - TH_P) / np.max(np.abs(np.array([TfH, TH_P])))
+                        if m == 1:
+                            TH_P = np.sum(self.dvr_vol*(m_sums.H_P[:,:,k] @ (self.dvx*self.mesh.vx)))
+                        else:
+                            TH_P = np.sum(self.dvr_vol*((self.Internal.vr2vx2[:,:,k]*m_sums.H_P[:,:,k]) @ self.dvx))
+                        H_P_error[k,m] = np.abs(TfH - TH_P) / np.max(np.abs(np.array([TfH, TH_P])))
 
             max_H_H_error[m] = np.max(self.Errors.H_H_error[:,m])
             max_H_H2_error[m] = np.max(H_H2_error[:,m])
@@ -1658,7 +1755,7 @@ class KineticH:
 
             if self.COLLISIONS.H2_H_EL: # H2 -> H momentum transfer via full collision integral
                 RxCI_H2_H = np.zeros(self.nx)
-                for k in range(0, self.nx):
+                for k in np.flatnonzero(molecular_active):
                     RxCI_H2_H[k] = -(2/3)*(self.mu*CONST.H_MASS)*(self.vth**2)*np.sum(self.dvr_vol*((self.Internal.Alpha_H_H2[:,:,k]*results.fH[:,:,k]) @ self.dvx))
 
                 norm = np.max(np.abs(np.array([self.Output.RxH2_H, RxCI_H2_H])))

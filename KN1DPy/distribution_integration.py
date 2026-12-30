@@ -142,6 +142,8 @@ def normalize_incoming_boundary(
     method = validate_distribution_integration_method(method)
     if not np.isfinite(target_flux) or target_flux < 0:
         raise ValueError("Incoming particle flux must be finite and nonnegative")
+    if not np.isfinite(vth) or vth <= 0:
+        raise ValueError("Thermal speed must be finite and strictly positive")
 
     if target_flux == 0:
         zero = np.zeros_like(distribution, dtype=float)
@@ -161,8 +163,14 @@ def normalize_incoming_boundary(
         if not np.isfinite(flux) or flux <= 0:
             raise ValueError("Cannot normalize boundary with zero or nonfinite incoming flux")
         physical_flux = float(vth*flux)
+        if not np.isfinite(physical_flux) or physical_flux <= 0.0:
+            raise ValueError("Physical incoming flux must be finite and positive")
         scale = float(target_flux/physical_flux)
+        if not np.isfinite(scale):
+            raise ValueError("Boundary normalization scale must be finite")
         normalized = np.asarray(distribution, dtype=float)*scale
+        if not np.all(np.isfinite(normalized)):
+            raise ValueError("Normalized boundary distribution must be finite")
         normalized[:, np.asarray(vx) <= 0] = 0.0
         normalized_density = integrate_center_distribution(
             normalized[:, positive], vdiff.dvr_vol, vdiff.dvx[positive],
@@ -189,8 +197,14 @@ def normalize_incoming_boundary(
     if not np.isfinite(flux) or flux <= 0:
         raise ValueError("Cannot normalize boundary with zero or nonfinite incoming flux")
     physical_flux = float(vth*flux)
+    if not np.isfinite(physical_flux) or physical_flux <= 0.0:
+        raise ValueError("Physical incoming flux must be finite and positive")
     scale = float(target_flux/physical_flux)
+    if not np.isfinite(scale):
+        raise ValueError("Boundary normalization scale must be finite")
     normalized = np.asarray(source, dtype=float)*scale
+    if not np.all(np.isfinite(normalized)):
+        raise ValueError("Normalized boundary distribution must be finite")
     normalized[:, np.asarray(vx) <= 0] = 0.0
     normalized_density = scale*density
     normalized_physical_flux = scale*physical_flux
@@ -1079,8 +1093,9 @@ def integrate_distribution_moments(
     interval is integrated. ``axial_limits`` specifies continuous physical
     limits for PCHIP and cannot be combined with a cell selection.
     PCHIP is available only through explicit interface selection. Collision
-    coefficient-weighted integrals must continue using
-    ``integrate_center_distribution`` directly.
+        coefficient-weighted solver terms continue using
+        ``integrate_center_distribution`` directly; particle-conservation diagnostics
+        integrate their accumulated gain and loss distributions through this interface.
     """
     if method not in ("center", "pchip"):
         raise ValueError(f"Unsupported distribution integration method: {method}")
@@ -1095,6 +1110,12 @@ def integrate_distribution_moments(
         )
     if axial_indices is not None and axial_limits is not None:
         raise ValueError("Use either axial_indices or axial_limits, not both")
+    needs_derived_reference = (
+        reference_velocity is None
+        and bool(set(moment_names).intersection((
+            "axial_second_centered", "total_random_energy", "axial_energy_flux"
+        )))
+    )
 
     if method == "center":
         if dvr_vol is None and vdiff is None:
@@ -1105,6 +1126,8 @@ def integrate_distribution_moments(
             raise ValueError(
                 "axial_limits are continuous PCHIP limits; center integration requires axial_indices"
             )
+        if not np.any(distribution) and not needs_derived_reference:
+            return {name: 0.0 for name in moment_names}
 
     if method == "pchip":
         if vdiff is None:
@@ -1141,6 +1164,8 @@ def integrate_distribution_moments(
                 axial_left = float(vdiff.vx_left_bound[indices[0]])
                 axial_right = float(vdiff.vx_right_bound[indices[-1]])
 
+        if not np.any(distribution) and not needs_derived_reference:
+            return {name: 0.0 for name in moment_names}
         backend = HybridPCHIPDistribution(distribution, vr, vx, vdiff)
         return backend.moments(
             moment_names,
@@ -1239,6 +1264,22 @@ def integrate_distribution_moments(
                 * distribution_domain, radial_weights, dvx_domain,
             )
     return moments
+
+
+def relative_particle_conservation_error(
+    gain, loss, vr, vx, *, vdiff, method="center",
+):
+    """Return the normalized particle imbalance of accumulated collision terms."""
+    gain_density = integrate_distribution_moments(
+        gain, vr, vx, ("density",), vdiff=vdiff, method=method,
+    )["density"]
+    loss_density = integrate_distribution_moments(
+        loss, vr, vx, ("density",), vdiff=vdiff, method=method,
+    )["density"]
+    scale = max(abs(gain_density), abs(loss_density))
+    if scale == 0.0:
+        return 0.0
+    return abs(gain_density - loss_density) / scale
 
 
 def integrate_half_space_flux(

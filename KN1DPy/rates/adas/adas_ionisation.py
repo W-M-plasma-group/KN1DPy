@@ -94,21 +94,47 @@ def make_adf11_interpolator(filename, block=0):
     Te_lo, Te_hi = log_Te[0], log_Te[-1]
 
     def interpolator(Te_eV, ne_cm3):
-        Te_eV  = np.asarray(Te_eV,  dtype=float)
+        Te_eV = np.asarray(Te_eV, dtype=float)
         ne_cm3 = np.asarray(ne_cm3, dtype=float)
-        scalar = (Te_eV.ndim == 0 and ne_cm3.ndim == 0)
-        lTe    = np.clip(np.log10(np.atleast_1d(Te_eV).ravel()),  Te_lo, Te_hi)
-        lne    = np.clip(np.log10(np.atleast_1d(ne_cm3).ravel()), ne_lo, ne_hi)
-        result = np.array([float(spl(lne[i], lTe[i]).item(0)) for i in range(lTe.size)])
-        result = 10.0 ** result
-        return float(result[0]) if scalar else result
+        scalar = Te_eV.ndim == 0 and ne_cm3.ndim == 0
+        try:
+            Te_eV, ne_cm3 = np.broadcast_arrays(Te_eV, ne_cm3)
+        except ValueError as error:
+            raise ValueError("Te_eV and ne_cm3 must be broadcast-compatible") from error
+        if (
+            not np.all(np.isfinite(Te_eV))
+            or not np.all(np.isfinite(ne_cm3))
+            or np.any(Te_eV <= 0.0)
+            or np.any(ne_cm3 <= 0.0)
+        ):
+            raise ValueError("Te_eV and ne_cm3 must be finite and strictly positive")
+        output_shape = Te_eV.shape
+        lTe = np.clip(np.log10(Te_eV.ravel()), Te_lo, Te_hi)
+        lne = np.clip(np.log10(ne_cm3.ravel()), ne_lo, ne_hi)
+        result = np.array([
+            float(spl(lne[i], lTe[i]).item(0)) for i in range(lTe.size)
+        ])
+        result = 10.0**result
+        return float(result[0]) if scalar else result.reshape(output_shape)
 
     return interpolator
 
 
-_ensure_adas_data()
-_scd_interp = make_adf11_interpolator(_adas_path('scd12_h.dat'), block=0)
-_acd_interp = make_adf11_interpolator(_adas_path('acd12_h.dat'), block=0)
+_scd_interp = None
+_acd_interp = None
+
+
+def _get_interpolators():
+    global _scd_interp, _acd_interp
+    if _scd_interp is None or _acd_interp is None:
+        _ensure_adas_data()
+        _scd_interp = make_adf11_interpolator(
+            _adas_path("scd12_h.dat"), block=0
+        )
+        _acd_interp = make_adf11_interpolator(
+            _adas_path("acd12_h.dat"), block=0
+        )
+    return _scd_interp, _acd_interp
 
 
 def scd_adas(ne_m3, Te_eV):
@@ -124,7 +150,8 @@ def scd_adas(ne_m3, Te_eV):
     -------
     ndarray, ionisation rate coefficient in m^3 s^-1
     """
-    return _scd_interp(Te_eV, np.asarray(ne_m3) * 1e-6) * 1e-6
+    scd_interp, _ = _get_interpolators()
+    return scd_interp(Te_eV, np.asarray(ne_m3) * 1e-6) * 1e-6
 
 
 def acd_adas(ne_m3, Te_eV):
@@ -140,4 +167,5 @@ def acd_adas(ne_m3, Te_eV):
     -------
     ndarray, recombination rate coefficient in m^3 s^-1
     """
-    return _acd_interp(Te_eV, np.asarray(ne_m3) * 1e-6) * 1e-6
+    _, acd_interp = _get_interpolators()
+    return acd_interp(Te_eV, np.asarray(ne_m3) * 1e-6) * 1e-6

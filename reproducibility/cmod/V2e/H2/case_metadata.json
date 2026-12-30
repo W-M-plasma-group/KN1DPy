@@ -1,0 +1,7 @@
+{
+  "case": "H2",
+  "study": "V2e C-Mod hybrid collision conservation",
+  "configuration_source": "Results/V2c_cmod_hybrid_grid_sensitivity_20261229/H2/config.toml",
+  "physical_input_source": "Results/V2c_cmod_hybrid_grid_sensitivity_20261229/H2/run_configuration.json",
+  "execution_script": "run_i1g_instrumented.py"
+}
