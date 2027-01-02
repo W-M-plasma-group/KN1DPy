@@ -12,6 +12,7 @@ from KN1DPy.distribution_integration import (
     PCHIPDistribution,
     integrate_center_distribution,
     integrate_distribution_moments,
+    integrate_boundary_distribution_moments,
     normalize_incoming_boundary,
     total_kinetic_energy_flux,
     validate_distribution_integration_method,
@@ -444,7 +445,11 @@ def test_molecular_boundary_constructor_modes_and_missing_parent_fallback(retain
     fallback_parent = parent.copy()
     fallback_incoming = np.zeros_like(parent)
     fallback_incoming[:, positive] = fallback_parent[:, positive]
-    fallback_raw_flux = _center_incoming_flux(
+    fallback_raw_flux = vth*integrate_boundary_distribution_moments(
+        fallback_incoming, np.zeros_like(fallback_incoming), vr, vx,
+        ("axial_flux",), vdiff=vdiff,
+    )["axial_flux"]
+    fallback_center_raw_flux = _center_incoming_flux(
         fallback_incoming, vx, vdiff, vth,
     )
     fallback_target = 2.3*fallback_raw_flux
@@ -452,13 +457,14 @@ def test_molecular_boundary_constructor_modes_and_missing_parent_fallback(retain
         monkeypatch, vr, vx, fallback_incoming, fallback_target, "pchip", None,
     )
     assert fallback_solver.full_fH2BC is None
-    assert fallback_solver.effective_distribution_integration == "center"
+    assert fallback_solver.effective_distribution_integration == "pchip"
     assert fallback_solver.boundary_normalization_scale == pytest.approx(
         fallback_target/fallback_raw_flux,
     )
-    fallback_flux = _center_incoming_flux(
-        fallback_solver.fH2BC_input, vx, vdiff, vth,
-    )
+    fallback_flux = vth*integrate_boundary_distribution_moments(
+        fallback_solver.fH2BC_input, np.zeros_like(fallback_solver.fH2BC_input),
+        vr, vx, ("axial_flux",), vdiff=vdiff,
+    )["axial_flux"]
     assert fallback_flux == pytest.approx(fallback_target, rel=2e-12)
     np.testing.assert_allclose(
         fallback_solver.fH2BC_input[:, positive],
@@ -468,7 +474,7 @@ def test_molecular_boundary_constructor_modes_and_missing_parent_fallback(retain
     assert np.all(fallback_solver.fH2BC_input[:, vx <= 0.0] == 0.0)
 
     center_solver = _construct_h2_boundary(
-        monkeypatch, vr, vx, incoming, 0.7*fallback_raw_flux, "center", parent,
+        monkeypatch, vr, vx, incoming, 0.7*fallback_center_raw_flux, "center", parent,
     )
     assert center_solver.effective_distribution_integration == "center"
     assert center_solver.boundary_normalization_scale == pytest.approx(
@@ -482,7 +488,7 @@ def test_molecular_boundary_constructor_modes_and_missing_parent_fallback(retain
         monkeypatch, vr, vx, fallback_incoming, 0.0, "pchip", None,
     )
     assert zero_solver.full_fH2BC is None
-    assert zero_solver.effective_distribution_integration == "center"
+    assert zero_solver.effective_distribution_integration == "pchip"
     assert zero_solver.boundary_normalization_scale == 0.0
     assert _center_incoming_flux(
         zero_solver.fH2BC_input, vx, vdiff, vth,

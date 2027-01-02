@@ -55,6 +55,7 @@ def _build_solver(solver_name, x, nu, source_strength):
         solver.debrief = 0
         solver.debug = 0
         solver.max_gen = 2
+        solver.max_seed_iter = 20
         solver.truncate = 1e-8
         solver.ni_correct = False
         solver.return_f_gen0 = False
@@ -79,10 +80,10 @@ def _build_solver(solver_name, x, nu, source_strength):
     solver.distribution_integration = "center"
     solver.COLLISIONS = no_collisions_h2
     solver.original_H2_H_EL = False
-    # H2's outer loop only tests convergence when this flag is enabled. Keep
-    # its iteration guard active while stubbing generation accumulation below.
-    solver.ni_correct = True
+    # Keep this transport-only fixture out of the internal collision-seed loop.
+    solver.ni_correct = False
     solver.max_gen = 2
+    solver.max_seed_iter = 20
     solver.truncate = 1e-8
     solver.debrief = 0
     solver.debug = 0
@@ -94,7 +95,7 @@ def _build_solver(solver_name, x, nu, source_strength):
     )
     solver.Errors = SimpleNamespace()
 
-    def no_physics_iteration_results(_distribution):
+    def no_physics_iteration_results(_distribution, method=None):
         return (
             np.ones(nx),
             zero.copy(),
@@ -111,7 +112,8 @@ def _build_solver(solver_name, x, nu, source_strength):
     solver._compute_iteration_results = no_physics_iteration_results
 
     def no_collision_generations(
-        fH2, nH2, fH2G, NH2G, _nHP, _gamma_wall, _meq_coeffs, _collision_freqs, _fH2_iterate
+        fH2, nH2, fH2G, NH2G, _nHP, _gamma_wall, _meq_coeffs, _collision_freqs, _fH2_iterate,
+        _generation_representations=None,
     ):
         zero_3d = np.zeros((nvr, nvx, nx))
         moments = SimpleNamespace(
@@ -119,7 +121,7 @@ def _build_solver(solver_name, x, nu, source_strength):
             H2_P=zero_3d.copy(),
             H2_H=zero_3d.copy(),
         )
-        return fH2, nH2, fH2G, NH2G, zero_3d.copy(), zero_3d.copy(), moments, 0
+        return fH2, nH2, fH2G, NH2G, zero_3d.copy(), zero_3d.copy(), moments, 0, None
 
     solver._run_generations = no_collision_generations
 
@@ -390,7 +392,7 @@ def test_signed_generation_density_preserved_and_zero_lines_skipped(monkeypatch,
         target_density = generation_density.copy()
 
     def moments(line, *_args, **kwargs):
-        assert kwargs["method"] == method
+        assert kwargs["method"] == "center"
         density = 2.0 * line[0, 0]
         return {
             "density": density,

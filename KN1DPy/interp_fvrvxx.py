@@ -10,6 +10,7 @@ from .create_shifted_maxwellian import (
 )
 from .distribution_integration import (
     HybridPCHIPDistribution,
+    integrate_center_distribution_batch,
     integrate_distribution_moments,
     validate_distribution_integration_method,
 )
@@ -612,6 +613,17 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh,
     x_bound = _get_interpolation_bounds(mesh_a.x, mesh_b.x, "Xa", "Xb")
 
     fb = np.zeros((mesh_b.vr.size, mesh_b.vx.size, mesh_b.x.size))
+    destination_indices = np.arange(x_bound.start, x_bound.end + 1)
+    positions = np.asarray(
+        locate(mesh_a.x, mesh_b.x[destination_indices]), dtype=np.intp
+    ).reshape(-1)
+    positions = np.maximum(positions, 0)
+    right_indices = np.minimum(positions + 1, mesh_a.x.size - 1)
+    left_indices = np.minimum(positions, right_indices - 1)
+    interpolation_fraction = (
+        (mesh_b.x[destination_indices] - mesh_a.x[left_indices])
+        / (mesh_a.x[right_indices] - mesh_a.x[left_indices])
+    )
 
 
     # --- Compute raw projection ---
@@ -641,73 +653,100 @@ def interp_fvrvxx(fa: np.ndarray, mesh_a : KineticMesh, mesh_b : KineticMesh,
         energy_moment_on_xa = np.zeros(mesh_a.x.size)
         density_a = np.zeros(mesh_a.x.size)
 
-        for k in range(mesh_a.x.size):
-            if pchip_source_moments is not None:
-                source_moments = {
-                    name: values[k]
-                    for name, values in pchip_source_moments.items()
-                }
-            elif integration_method == "center":
+        if pchip_source_moments is not None:
+            density_a[:] = pchip_source_moments["density"]
+            flux_a = pchip_source_moments["axial_flux"]
+            energy_a = pchip_source_moments["total_random_energy"]
+        elif integration_method == "center":
+            density_a[:] = integrate_center_distribution_batch(
+                fa, vdiff_a.dvr_vol, vdiff_a.dvx
+            )
+            flux_a = integrate_center_distribution_batch(
+                fa, vdiff_a.dvr_vol, mesh_a.vx * vdiff_a.dvx
+            )
+            energy_coefficients = (
+                mesh_a.vr[:, None] ** 2 + mesh_a.vx[None, :] ** 2
+            )
+            energy_a = integrate_center_distribution_batch(
+                fa * energy_coefficients[:, :, None],
+                vdiff_a.dvr_vol, vdiff_a.dvx,
+            )
+        else:
+            density_a = np.zeros(mesh_a.x.size)
+            flux_a = np.zeros(mesh_a.x.size)
+            energy_a = np.zeros(mesh_a.x.size)
+            for k in range(mesh_a.x.size):
                 source_moments = integrate_distribution_moments(
-                    fa[:,:,k], mesh_a.vr, mesh_a.vx,
-                    ("density", "axial_flux", "total_random_energy"),
-                    vdiff=vdiff_a,
-                    reference_velocity=0.0,
-                )
-            else:
-                source_moments = integrate_distribution_moments(
-                    fa[:,:,k], mesh_a.vr, mesh_a.vx,
+                    fa[:, :, k], mesh_a.vr, mesh_a.vx,
                     ("density", "axial_flux", "total_random_energy"),
                     vdiff=vdiff_a,
                     reference_velocity=0.0,
                     method="pchip",
                 )
-            density_a[k] = source_moments["density"]
-            if density_a[k] > 0:
-                vx_moment_on_xa[k] = np.sqrt(mesh_a.Tnorm)*source_moments["axial_flux"] / density_a[k]
-                energy_moment_on_xa[k] = mesh_a.Tnorm*source_moments["total_random_energy"] / density_a[k]
+                density_a[k] = source_moments["density"]
+                flux_a[k] = source_moments["axial_flux"]
+                energy_a[k] = source_moments["total_random_energy"]
+
+        positive_density = density_a > 0.0
+        vx_moment_on_xa[positive_density] = (
+            np.sqrt(mesh_a.Tnorm) * flux_a[positive_density]
+            / density_a[positive_density]
+        )
+        energy_moment_on_xa[positive_density] = (
+            mesh_a.Tnorm * energy_a[positive_density]
+            / density_a[positive_density]
+        )
 
         # Compute desired moments on xb grid
         target_vx = np.zeros(mesh_b.x.size)
         target_energy = np.zeros(mesh_b.x.size)
 
-        for k in range(x_bound.start, x_bound.end+1):
-            position = np.maximum(locate(mesh_a.x, mesh_b.x[k]), 0)
-            kr = np.minimum(position+1, mesh_a.x.size-1)
-            kl = np.minimum(position, kr-1)
-
-            interp_fraction = (mesh_b.x[k] - mesh_a.x[kl]) / (mesh_a.x[kr] - mesh_a.x[kl])
-            fb[:,:,k] = np.reshape((fb_on_xa[:,kl] + interp_fraction*(fb_on_xa[:,kr] - fb_on_xa[:,kl])), fb[:,:,k].shape, order='F')
-            target_vx[k] = vx_moment_on_xa[kl] + interp_fraction*(vx_moment_on_xa[kr] - vx_moment_on_xa[kl])
-            target_energy[k] = energy_moment_on_xa[kl] + interp_fraction*(energy_moment_on_xa[kr] - energy_moment_on_xa[kl])
+        interpolated_projection = (
+            fb_on_xa[:, left_indices]
+            + interpolation_fraction[None, :]
+            * (fb_on_xa[:, right_indices] - fb_on_xa[:, left_indices])
+        )
+        fb[:, :, destination_indices] = np.reshape(
+            interpolated_projection,
+            (mesh_b.vr.size, mesh_b.vx.size, destination_indices.size),
+            order="F",
+        )
+        target_vx[destination_indices] = (
+            vx_moment_on_xa[left_indices]
+            + interpolation_fraction
+            * (vx_moment_on_xa[right_indices] - vx_moment_on_xa[left_indices])
+        )
+        target_energy[destination_indices] = (
+            energy_moment_on_xa[left_indices]
+            + interpolation_fraction
+            * (energy_moment_on_xa[right_indices] - energy_moment_on_xa[left_indices])
+        )
 
     if not correct:
-        for k in x_bound.range():
-            position = np.maximum(locate(mesh_a.x, mesh_b.x[k]), 0)
-            kr = np.minimum(position + 1, mesh_a.x.size - 1)
-            kl = np.minimum(position, kr - 1)
-            interp_fraction = (mesh_b.x[k] - mesh_a.x[kl]) / (mesh_a.x[kr] - mesh_a.x[kl])
-            fb[:, :, k] = np.reshape(
-                fb_on_xa[:, kl] + interp_fraction * (fb_on_xa[:, kr] - fb_on_xa[:, kl]),
-                fb[:, :, k].shape,
-                order="F",
-            )
+        interpolated_projection = (
+            fb_on_xa[:, left_indices]
+            + interpolation_fraction[None, :]
+            * (fb_on_xa[:, right_indices] - fb_on_xa[:, left_indices])
+        )
+        fb[:, :, destination_indices] = np.reshape(
+            interpolated_projection,
+            (mesh_b.vr.size, mesh_b.vx.size, destination_indices.size),
+            order="F",
+        )
         if pchip_source_moments is not None:
             density_a = pchip_source_moments["density"].copy()
+        elif integration_method == "center":
+            density_a = integrate_center_distribution_batch(
+                fa, vdiff_a.dvr_vol, vdiff_a.dvx
+            )
         else:
             density_a = np.zeros(mesh_a.x.size)
             for k in range(mesh_a.x.size):
-                if integration_method == "center":
-                    density_a[k] = integrate_distribution_moments(
-                        fa[:,:,k], mesh_a.vr, mesh_a.vx, ("density",),
-                        vdiff=vdiff_a,
-                    )["density"]
-                else:
-                    density_a[k] = integrate_distribution_moments(
-                        fa[:,:,k], mesh_a.vr, mesh_a.vx, ("density",),
-                        vdiff=vdiff_a,
-                        method="pchip",
-                    )["density"]
+                density_a[k] = integrate_distribution_moments(
+                    fa[:, :, k], mesh_a.vr, mesh_a.vx, ("density",),
+                    vdiff=vdiff_a,
+                    method="pchip",
+                )["density"]
 
     tot_a = density_a
     tot_b = np.zeros(mesh_b.x.size)

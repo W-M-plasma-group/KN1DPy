@@ -6,8 +6,11 @@ from numpy.typing import NDArray
 from .common import constants as CONST
 from .distribution_integration import (
     integrate_center_distribution,
+    integrate_center_distribution_batch,
+    compute_sidewall_source,
     integrate_distribution_moments,
     integrate_half_space_flux,
+    integrate_boundary_distribution_moments,
     relative_particle_conservation_error,
     normalize_incoming_boundary,
     total_kinetic_energy_flux,
@@ -23,6 +26,7 @@ from .common.Kinetic_H2 import (
 from .create_shifted_maxwellian import PchipMaxwellianCache, create_shifted_maxwellian
 from .kinetic_mesh import KineticMesh
 from .make_dvr_dvx import VSpace_Differentials
+from .sidewall import sidewall_collision_frequency
 from .rates.janev.sigma_cx_hh import sigma_cx_hh
 from .rates.janev.sigma_el_h_hh import sigma_el_h_hh
 from .rates.janev.sigma_el_hh_hh import sigma_el_hh_hh
@@ -413,6 +417,8 @@ class KineticH2:
         fH = np.array(fH, dtype=float, copy=True)
         fH2 = np.array(fH2, dtype=float, copy=True)
         self._test_input_parameters(fH, fH2, SH2, nHP, THP)
+        if np.any(SH2 != 0.0) and not self._fw_hat_initialized:
+            self._initialize_wall_maxwellian()
 
         # if fh is zero, then turn off elastic H2 <-> H collisions
         self.COLLISIONS.H2_H_EL = self.original_H2_H_EL
@@ -427,19 +433,11 @@ class KineticH2:
 
         Do_Alpha_CX, Do_Alpha_H2_P = self._compute_dynamic_internals(fH, fH2, nHP, THP)
 
+        # The internal iteration immediately replaces this with CENTER density.
         nH2 = np.zeros(nx)
-        for k in range(0, nx):
-            nH2[k] = integrate_distribution_moments(
-                fH2[:,:,k], self.mesh.vr, self.mesh.vx, ("density",),
-                dvr_vol=self.dvr_vol, dvx=self.dvx,
-                vdiff=self.vdiff, method=self.distribution_integration,
-            )["density"]
 
         # Compute Side-Wall collision rate
-        gamma_wall = np.zeros((nvr,nvx,nx))
-        for k in range(nx):
-            if self.mesh.PipeDia[k] > 0:
-                gamma_wall[:,:,k] = 2*self.mesh.vr[:, None] / self.mesh.PipeDia[k]
+        gamma_wall = sidewall_collision_frequency(self.mesh.vr, nvx, self.mesh.PipeDia)
 
 
         # --- Iteration ---
@@ -496,6 +494,10 @@ class KineticH2:
             nH_input = np.copy(nH2)
 
 
+            # Internal seed density is always evaluated with the historical CENTER measure.
+            nH2[:] = integrate_center_distribution_batch(fH2, self.dvr_vol, self.dvx)
+            nH_input = nH2.copy()
+
             # --- Update Frequncies ---
 
             # Compute Alpha_CX for present THP and nHP, if it is needed and has not
@@ -532,12 +534,10 @@ class KineticH2:
                 fH2G[:,self.vx_neg,k-1] = fH2G[:,self.vx_neg,k]*meq_coeffs.C[:,self.vx_neg,k] + meq_coeffs.G[:,self.vx_neg,k]
 
             # Compute first-flight neutral density profile
-            for k in range(nx):
-                NH2G[k,0] = integrate_distribution_moments(
-                    fH2G[:,:,k], self.mesh.vr, self.mesh.vx, ("density",),
-                    dvr_vol=self.dvr_vol, dvx=self.dvx,
-                    vdiff=self.vdiff, method=self.distribution_integration,
-                )["density"]
+            generation_representations = None
+            NH2G[:, 0] = integrate_center_distribution_batch(
+                fH2G, self.dvr_vol, self.dvx
+            )
 
             # Set total molecular neutral distribution function to first flight generation
             fH2 = np.copy(fH2G)
@@ -546,11 +546,15 @@ class KineticH2:
 
             # --- Iterative Generations ---
 
-            fH2, nH2, fH2G, NH2G, Swall_sum, Beta_CX_sum, m_sums, igen = self._run_generations(fH2, nH2, fH2G, NH2G, nHP, gamma_wall, meq_coeffs, collision_freqs, fH2_iterate)
+            fH2, nH2, fH2G, NH2G, Swall_sum, Beta_CX_sum, m_sums, igen, generation_representations = self._run_generations(
+                fH2, nH2, fH2G, NH2G, nHP, gamma_wall, meq_coeffs,
+                collision_freqs, fH2_iterate, generation_representations,
+            )
             self.Internal.MH2_H2_sum = m_sums.H2_H2
 
             # Compute needed results for iteration
-            nH2, _, _, _, _, _, _, _, nHP, THP = self._compute_iteration_results(fH2)
+            collision_nHP = np.array(nHP, copy=True)
+            nH2, _, _, _, _, _, _, _, nHP, THP = self._compute_iteration_results(fH2, method="center")
 
 
             # --- End Iteration ---
@@ -586,7 +590,9 @@ class KineticH2:
         Swall_sum += Swall
 
         # Update Beta_CX_sum using last generation
-        Beta_CX = self._compute_beta_cx(fH2G, nHP)
+        Beta_CX = self._compute_beta_cx(
+            fH2G, collision_nHP, generation_representations
+        )
         Beta_CX_sum += Beta_CX
 
         # Update MH2_*_sum using last generation
@@ -598,7 +604,10 @@ class KineticH2:
         return fH2, alpha_c, Beta_CX_sum, Swall_sum, collision_freqs, m_sums
 
 
-    def _run_generations(self, fH2, nH2, fH2G, NH2G, nHP, gamma_wall, meq_coeffs, collision_freqs, fH2_iterate):
+    def _run_generations(
+        self, fH2, nH2, fH2G, NH2G, nHP, gamma_wall, meq_coeffs,
+        collision_freqs, fH2_iterate, generation_representations=None,
+    ):
         '''
         Iterate through and compute generations of collision
         '''
@@ -636,7 +645,9 @@ class KineticH2:
             Swall_sum += Swall
 
             #Compute Beta_CX from previous generation
-            Beta_CX = self._compute_beta_cx(fH2G, nHP)
+            Beta_CX = self._compute_beta_cx(
+                fH2G, nHP, generation_representations
+            )
             #Sum charge exchange source over all generations
             Beta_CX_sum += Beta_CX
 
@@ -653,25 +664,12 @@ class KineticH2:
                 fH2G[:,vxp,k+1] = meq_coeffs.A[:,vxp,k]*fH2G[:,vxp,k] + meq_coeffs.B[:,vxp,k]*(Swall[:,vxp,k+1] + Beta_CX[:,vxp,k+1] + OmegaM[:,vxp,k+1] + Swall[:,vxp,k] + Beta_CX[:,vxp,k] + OmegaM[:,vxp,k])
             for k in range(nx-1, 0, -1):
                 fH2G[:,vxn,k-1] = meq_coeffs.C[:,vxn,k]*fH2G[:,vxn,k] + meq_coeffs.D[:,vxn,k]*(Swall[:,vxn,k-1] + Beta_CX[:,vxn,k-1] + OmegaM[:,vxn,k-1] + Swall[:,vxn,k] + Beta_CX[:,vxn,k] + OmegaM[:,vxn,k])
-            for k in range(nx):
-                NH2G[k,igen] = integrate_distribution_moments(
-                    fH2G[:,:,k], self.mesh.vr, self.mesh.vx, ("density",),
-                    dvr_vol=self.dvr_vol, dvx=self.dvx,
-                    vdiff=self.vdiff, method=self.distribution_integration,
-                )["density"]
+            NH2G[:, igen] = integrate_center_distribution_batch(
+                fH2G, self.dvr_vol, self.dvx
+            )
 
-
-            # Reintegrate the sum for PCHIP: nonlinear reconstruction is not additive.
             fH2 += fH2G
-            if self.distribution_integration == "pchip":
-                for k in range(nx):
-                    nH2[k] = integrate_distribution_moments(
-                        fH2[:,:,k], self.mesh.vr, self.mesh.vx, ("density",),
-                        dvr_vol=self.dvr_vol, dvx=self.dvx,
-                        vdiff=self.vdiff, method=self.distribution_integration,
-                    )["density"]
-            else:
-                nH2 += NH2G[:,igen]
+            nH2 += NH2G[:, igen]
 
             # Compute 'generation error': Delta_nH2G=max(NH2G(*,igen)/max(nH2))
             # and decide if another generation should be computed
@@ -691,26 +689,45 @@ class KineticH2:
                 # is less than 0.003 times the 'seed error' or is less than TRUNCATE
                 break
 
-        return fH2, nH2, fH2G, NH2G, Swall_sum, Beta_CX_sum, m_sums, igen
+        return (
+            fH2, nH2, fH2G, NH2G, Swall_sum, Beta_CX_sum, m_sums, igen,
+            generation_representations,
+        )
 
 
-    def _compute_iteration_results(self, fH2):
+    def _compute_iteration_results(self, fH2, method=None):
         '''
         Computes results of the iteration scheme
         '''
 
+        method = self.distribution_integration if method is None else method
         nH2 = np.zeros(self.nx)
         GammaxH2 = np.zeros(self.nx)
         pH2 = np.zeros(self.nx)
         pH2_coef = 2*self.mu*CONST.H_MASS*self.vth**2/(3*CONST.Q)
         for k in range(self.nx):
-            moments = integrate_distribution_moments(
-                fH2[:,:,k], self.mesh.vr, self.mesh.vx,
-                ("density", "axial_flux", "total_random_energy"),
-                dvr_vol=self.dvr_vol, dvx=self.dvx,
-                reference_velocity=None, vdiff=self.vdiff,
-                method=self.distribution_integration,
-            )
+            moment_names = ("density", "axial_flux", "total_random_energy")
+            if k == 0 and method == "pchip" and hasattr(self, "fH2BC_input"):
+                full_boundary = getattr(self, "full_fH2BC", None)
+                incoming_parent = (
+                    full_boundary*getattr(self, "boundary_normalization_scale", 1.0)
+                    if full_boundary is not None else None
+                )
+                incoming_nodes = getattr(
+                    self, "fH2BC_input", np.zeros_like(fH2[:,:,k])
+                )
+                moments = integrate_boundary_distribution_moments(
+                    incoming_nodes, fH2[:,:,k], self.mesh.vr, self.mesh.vx,
+                    moment_names, vdiff=self.vdiff,
+                    incoming_full_distribution=incoming_parent,
+                )
+            else:
+                moments = integrate_distribution_moments(
+                    fH2[:,:,k], self.mesh.vr, self.mesh.vx, moment_names,
+                    dvr_vol=self.dvr_vol, dvx=self.dvx,
+                    reference_velocity=None, vdiff=self.vdiff,
+                    method=method,
+                )
             nH2[k] = moments["density"]
             GammaxH2[k] = self.vth*moments["axial_flux"]
             pH2[k] = pH2_coef*moments["total_random_energy"]
@@ -771,12 +788,32 @@ class KineticH2:
         qxH2 = np.zeros(self.nx)
         qxH2_coef = self.mu*CONST.H_MASS*self.vth**3
         for k in range(self.nx):
-            moments = integrate_distribution_moments(
-                fH2[:,:,k], vr, vx,
-                ("axial_second_centered", "radial_second", "axial_energy_flux"),
-                dvr_vol=dvr_vol, dvx=dvx, reference_velocity=VxH2_vth[k],
-                vdiff=self.vdiff, method=self.distribution_integration,
+            moment_names = (
+                "axial_second_centered", "radial_second", "axial_energy_flux",
             )
+            if (
+                k == 0 and self.distribution_integration == "pchip"
+                and hasattr(self, "fH2BC_input")
+            ):
+                full_boundary = getattr(self, "full_fH2BC", None)
+                incoming_parent = (
+                    full_boundary*getattr(self, "boundary_normalization_scale", 1.0)
+                    if full_boundary is not None else None
+                )
+                incoming_nodes = getattr(
+                    self, "fH2BC_input", np.zeros_like(fH2[:,:,k])
+                )
+                moments = integrate_boundary_distribution_moments(
+                    incoming_nodes, fH2[:,:,k], vr, vx, moment_names,
+                    vdiff=self.vdiff,
+                    incoming_full_distribution=incoming_parent,
+                )
+            else:
+                moments = integrate_distribution_moments(
+                    fH2[:,:,k], vr, vx, moment_names,
+                    dvr_vol=dvr_vol, dvx=dvx, reference_velocity=VxH2_vth[k],
+                    vdiff=self.vdiff, method=self.distribution_integration,
+                )
             self.Output.piH2_xx[k] = moments["axial_second_centered"]
             self.Output.piH2_yy[k] = moments["radial_second"]
             qxH2[k] = qxH2_coef*moments["axial_energy_flux"]
@@ -839,14 +876,33 @@ class KineticH2:
         QH2_total = QH2 + RxH2*VxH2 - 0.5*(2*self.mu*CONST.H_MASS)*(Sloss - SH2)*VxH2*VxH2
 
         # Albedo
-        gammax_incoming = self.vth*integrate_half_space_flux(
-            fH2[:,:,0], vr, vx, positive=True, vdiff=vdiff,
-            method=method, dvr_vol=dvr_vol, dvx=dvx,
-        )
-        gammax_outgoing = self.vth*integrate_half_space_flux(
-            fH2[:,:,0], vr, vx, positive=False, vdiff=vdiff,
-            method=method, dvr_vol=dvr_vol, dvx=dvx,
-        )
+        if method == "pchip" and hasattr(self, "fH2BC_input"):
+            zero_population = np.zeros_like(fH2[:,:,0])
+            full_boundary = getattr(self, "full_fH2BC", None)
+            incoming_parent = (
+                full_boundary*getattr(self, "boundary_normalization_scale", 1.0)
+                if full_boundary is not None else None
+            )
+            incoming_nodes = getattr(
+                self, "fH2BC_input", np.zeros_like(fH2[:,:,0])
+            )
+            gammax_incoming = self.vth*integrate_boundary_distribution_moments(
+                incoming_nodes, zero_population, vr, vx, ("axial_flux",),
+                vdiff=vdiff, incoming_full_distribution=incoming_parent,
+            )["axial_flux"]
+            gammax_outgoing = self.vth*integrate_boundary_distribution_moments(
+                zero_population, fH2[:,:,0], vr, vx, ("axial_flux",),
+                vdiff=vdiff,
+            )["axial_flux"]
+        else:
+            gammax_incoming = self.vth*integrate_half_space_flux(
+                fH2[:,:,0], vr, vx, positive=True, vdiff=vdiff,
+                method=method, dvr_vol=dvr_vol, dvx=dvx,
+            )
+            gammax_outgoing = self.vth*integrate_half_space_flux(
+                fH2[:,:,0], vr, vx, positive=False, vdiff=vdiff,
+                method=method, dvr_vol=dvr_vol, dvx=dvx,
+            )
         self.GammaxH2_incoming = float(gammax_incoming)
         self.GammaxH2_outgoing = float(gammax_outgoing)
         AlbedoH2 = 0.0
@@ -889,7 +945,7 @@ class KineticH2:
                 moments = integrate_distribution_moments(
                     fH2[:,:,k], self.mesh.vr, self.mesh.vx, ("axial_flux",),
                     dvr_vol=self.dvr_vol, dvx=self.dvx, vdiff=self.vdiff,
-                    method=self.distribution_integration,
+                    method="center",
                 )
                 VxH2[k] = self.vth*moments["axial_flux"]/nH2[k]
 
@@ -920,35 +976,17 @@ class KineticH2:
             self._debrief_msg('Computing Omega_H2_H2', 1)
 
             Wperp_paraH2 = np.zeros(nx)
-            if self.distribution_integration == "center":
-                if np.sum(self.Internal.MH2_H2_sum) < 0:
-                    for k in active:
-                        vr2_2vx_ran2 = self.mesh.vr[:,None]**2 - 2*(self.mesh.vx[None,:]-VxH2[k])**2
-                        Wperp_paraH2[k] = np.sum(
-                            self.dvr_vol*((vr2_2vx_ran2*fH2[:,:,k]) @ self.dvx)
-                        )/nH2[k]
-                else:
-                    for k in active:
-                        M_fH2 = self.Internal.MH2_H2_sum[:,:,k]-fH2[:,:,k]
-                        Wperp_paraH2[k] = -np.sum(
-                            self.dvr_vol*((self.vr2_2vx2_2D*M_fH2) @ self.dvx)
-                        )/nH2[k]
+            if np.sum(self.Internal.MH2_H2_sum) < 0:
+                for k in active:
+                    vr2_2vx_ran2 = self.mesh.vr[:,None]**2 - 2*(self.mesh.vx[None,:]-VxH2[k])**2
+                    Wperp_paraH2[k] = np.sum(
+                        self.dvr_vol*((vr2_2vx_ran2*fH2[:,:,k]) @ self.dvx)
+                    )/nH2[k]
             else:
                 for k in active:
-                    moment_distribution = fH2[:,:,k]
-                    sign = 1.0
-                    if np.sum(self.Internal.MH2_H2_sum) >= 0:
-                        moment_distribution = self.Internal.MH2_H2_sum[:,:,k]-moment_distribution
-                        sign = -1.0
-                    moments = integrate_distribution_moments(
-                        moment_distribution, self.mesh.vr, self.mesh.vx,
-                        ("radial_second", "axial_second_centered"),
-                        dvr_vol=self.dvr_vol, dvx=self.dvx,
-                        reference_velocity=VxH2[k]/self.vth,
-                        vdiff=self.vdiff, method=self.distribution_integration,
-                    )
-                    Wperp_paraH2[k] = sign*(
-                        moments["radial_second"]-2*moments["axial_second_centered"]
+                    M_fH2 = self.Internal.MH2_H2_sum[:,:,k]-fH2[:,:,k]
+                    Wperp_paraH2[k] = -np.sum(
+                        self.dvr_vol*((self.vr2_2vx2_2D*M_fH2) @ self.dvx)
                     )/nH2[k]
 
             for k in active:
@@ -998,18 +1036,30 @@ class KineticH2:
         Fk = np.zeros((self.nvr,self.nvx,self.nx))
         Gk = np.zeros((self.nvr,self.nvx,self.nx))
 
-        for k in range(0, self.nx-1):
-            x_diffs = self.mesh.x[k+1] - self.mesh.x[k]
-            for j in self.vx_pos:
-                denom = 2*self.mesh.vx[j] + (x_diffs)*alpha_c[:,j,k+1]
-                Ak[:,j,k] = (2*self.mesh.vx[j] - (x_diffs)*alpha_c[:,j,k]) / denom
-                Bk[:,j,k] = (x_diffs) / denom
-                Fk[:,j,k] = (x_diffs)*self.Internal.fw_hat[:,j]*(SH2[k+1]+SH2[k]) / (self.vth*denom)
-            for j in self.vx_neg:
-                denom = -2*self.mesh.vx[j] + (x_diffs)*alpha_c[:,j,k]
-                Ck[:,j,k+1] = (-2*self.mesh.vx[j] - (x_diffs)*alpha_c[:,j,k+1]) / denom
-                Dk[:,j,k+1] = (x_diffs) / denom
-                Gk[:,j,k+1] = (x_diffs)*self.Internal.fw_hat[:,j]*(SH2[k+1]+SH2[k]) / (self.vth*denom)
+        dx = np.diff(self.mesh.x)[None, None, :]
+        source_sum = SH2[1:] + SH2[:-1]
+        if self.vx_pos.size:
+            vx_pos = self.mesh.vx[self.vx_pos][None, :, None]
+            alpha_left = alpha_c[:, self.vx_pos, :-1]
+            alpha_right = alpha_c[:, self.vx_pos, 1:]
+            denom = 2 * vx_pos + dx * alpha_right
+            Ak[:, self.vx_pos, :-1] = (2 * vx_pos - dx * alpha_left) / denom
+            Bk[:, self.vx_pos, :-1] = dx / denom
+            Fk[:, self.vx_pos, :-1] = (
+                dx * self.Internal.fw_hat[:, self.vx_pos, None]
+                * source_sum[None, None, :] / (self.vth * denom)
+            )
+        if self.vx_neg.size:
+            vx_neg = self.mesh.vx[self.vx_neg][None, :, None]
+            alpha_left = alpha_c[:, self.vx_neg, :-1]
+            alpha_right = alpha_c[:, self.vx_neg, 1:]
+            denom = -2 * vx_neg + dx * alpha_left
+            Ck[:, self.vx_neg, 1:] = (-2 * vx_neg - dx * alpha_right) / denom
+            Dk[:, self.vx_neg, 1:] = dx / denom
+            Gk[:, self.vx_neg, 1:] = (
+                dx * self.Internal.fw_hat[:, self.vx_neg, None]
+                * source_sum[None, None, :] / (self.vth * denom)
+            )
 
         return MeshEqCoefficients(Ak, Bk, Ck, Dk, Fk, Gk)
 
@@ -1019,41 +1069,39 @@ class KineticH2:
         Compute swall using Eq. (2.15c)
         '''
 
-        Swall = np.zeros((self.nvr, self.nvx, self.nx))
         if np.sum(gamma_wall) > 0:
-
             self._debrief_msg('Computing Swall', 1)
+            return compute_sidewall_source(
+                fH2G, gamma_wall, self.Internal.fw_hat, self.dvr_vol, self.dvx
+            )
+        return np.zeros((self.nvr, self.nvx, self.nx))
 
-            for k in range(0, self.nx):
-                Swall[:,:,k] = self.Internal.fw_hat*np.sum(self.dvr_vol*((gamma_wall[:,:,k]*fH2G[:,:,k]) @ self.dvx))
 
-        return Swall
+    def _compute_beta_cx(self, fH2G, nHP, quadrature_representations=None):
+        """Compute molecular CX gain with the established CENTER operator."""
+        beta_cx = np.zeros((self.nvr, self.nvx, self.nx))
+        if not self.COLLISIONS.H2_P_CX:
+            return beta_cx
 
-
-    def _compute_beta_cx(self, fH2G, nHP):
-        '''
-        Compute charge exchange source (beta_cx) with Eq. (2.11a) or (2.11b)
-        '''
-
-        Beta_CX = np.zeros((self.nvr,self.nvx,self.nx))
-        if self.COLLISIONS.H2_P_CX:
-
-            self._debrief_msg('Computing Beta_CX', 1)
-
-            if self.COLLISIONS.SIMPLE_CX:
-                # Option (B): Compute charge exchange source with assumption that CX source neutrals have molecular ion distribution function
-                # Eq.(2.11b)
-                for k in range(0, self.nx):
-                    Beta_CX[:,:,k] = self.Internal.fHp_hat[:,:,k]*np.sum(self.dvr_vol*((self.Internal.Alpha_CX[:,:,k]*fH2G[:,:,k]) @ self.dvx))
-            else:
-                # Option (A): Compute charge exchange source using fH2 and vr x sigma x v_v at each velocity mesh point
-                # Eq.(2.11a)
-                for k in range(0, self.nx):
-                    Work = fH2G[:,:,k].reshape((self.nvr*self.nvx), order='F')
-                    Beta_CX[:,:,k] = nHP[k]*self.Internal.fHp_hat[:,:,k]*((self.Internal.SIG_CX @ Work).reshape((self.nvr,self.nvx), order='F'))
-
-        return Beta_CX
-
+        self._debrief_msg('Computing Beta_CX', 1)
+        if self.COLLISIONS.SIMPLE_CX:
+            gain_density = integrate_center_distribution_batch(
+                self.Internal.Alpha_CX * fH2G, self.dvr_vol, self.dvx
+            )
+            beta_cx = self.Internal.fHp_hat * gain_density[None, None, :]
+        else:
+            work = fH2G.reshape(
+                (self.nvr * self.nvx, self.nx), order='F'
+            )
+            gain = (self.Internal.SIG_CX @ work).reshape(
+                (self.nvr, self.nvx, self.nx), order='F'
+            )
+            beta_cx = (
+                nHP[None, None, :]
+                * self.Internal.fHp_hat
+                * gain
+            )
+        return beta_cx
 
     def _compute_mh_values(self, fH2G, nH, generation=0):
         '''
@@ -1075,7 +1123,7 @@ class KineticH2:
                     fH2G[:,:,k], self.mesh.vr, self.mesh.vx,
                     ("density", "axial_flux", "total_random_energy"),
                     dvr_vol=self.dvr_vol, dvx=self.dvx,
-                    vdiff=self.vdiff, method=self.distribution_integration,
+                    vdiff=self.vdiff, method="center",
                     reference_velocity=None,
                 )
                 density = moments["density"]
@@ -1091,21 +1139,21 @@ class KineticH2:
 
             if self.COLLISIONS.H2_H2_EL:
                 self._debrief_msg('Computing MH2_H2', 1)
-                Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, TH2G, VxH2G, self.mu, 2, self.mesh.Tnorm, distribution_integration=self.distribution_integration, vdiff=self.vdiff, compensation_cache=self._pchip_maxwellian_cache, compensation_context=f"H2.mh.g{generation}.H2_H2", cache_solution=False)
+                Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, TH2G, VxH2G, self.mu, 2, self.mesh.Tnorm, distribution_integration="center", vdiff=self.vdiff, compensation_cache=self._pchip_maxwellian_cache, compensation_context=f"H2.mh.g{generation}.H2_H2", cache_solution=False)
                 MH2_H2 = Maxwell*nH
 
             if self.COLLISIONS.H2_P_EL:
                 self._debrief_msg('Computing MH2_P', 1)
                 vx_shift = (2*VxH2G + self.vxi) / 3
                 Tmaxwell = TH2G + (4/9)*(self.mesh.Ti - TH2G + ((self.mu*CONST.H_MASS*(self.vxi - VxH2G)**2) / (6*CONST.Q)))
-                Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, Tmaxwell, vx_shift, self.mu, 2, self.mesh.Tnorm, distribution_integration=self.distribution_integration, vdiff=self.vdiff, compensation_cache=self._pchip_maxwellian_cache, compensation_context=f"H2.mh.g{generation}.H2_P", cache_solution=False)
+                Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, Tmaxwell, vx_shift, self.mu, 2, self.mesh.Tnorm, distribution_integration="center", vdiff=self.vdiff, compensation_cache=self._pchip_maxwellian_cache, compensation_context=f"H2.mh.g{generation}.H2_P", cache_solution=False)
                 MH2_P = Maxwell*nH
 
             if self.COLLISIONS.H2_H_EL:
                 self._debrief_msg('Computing MH2_H', 1)
                 vx_shift = (2*VxH2G + self.H_Moments.VxH) / 3
                 Tmaxwell = TH2G + (4/9)*(self.H_Moments.TH - TH2G + ((self.mu*CONST.H_MASS*(self.H_Moments.VxH - VxH2G)**2) / (6*CONST.Q)))
-                Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, Tmaxwell, vx_shift, self.mu, 2, self.mesh.Tnorm, distribution_integration=self.distribution_integration, vdiff=self.vdiff, compensation_cache=self._pchip_maxwellian_cache, compensation_context=f"H2.mh.g{generation}.H2_H", cache_solution=False)
+                Maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, Tmaxwell, vx_shift, self.mu, 2, self.mesh.Tnorm, distribution_integration="center", vdiff=self.vdiff, compensation_cache=self._pchip_maxwellian_cache, compensation_context=f"H2.mh.g{generation}.H2_H", cache_solution=False)
                 MH2_H = Maxwell*nH
 
         return CollisionType(MH2_H2, MH2_P, MH2_H)
@@ -1397,8 +1445,6 @@ class KineticH2:
             raise ValueError("Incoming particle flux must be finite and nonnegative")
         target_flux = abs(target_flux)
         self.boundary_normalization_scale = 0.0 if target_flux == 0 else 1.0
-        if self.distribution_integration == "pchip" and self.full_fH2BC is None:
-            self.effective_distribution_integration = "center"
         if target_flux == 0:
             self.fH2BC_input[:] = 0.0
             self.fH2BC = self.fH2BC_input
@@ -1434,7 +1480,6 @@ class KineticH2:
                     vth=self.vth,
                 )
             else:
-                self.effective_distribution_integration = "center"
                 d = VSpace_Differentials(self.mesh.vr, self.mesh.vx)
                 self.fH2BC_input, ratio, _, gamma_input = normalize_incoming_boundary(
                     self.fH2BC_input,
@@ -1442,7 +1487,7 @@ class KineticH2:
                     self.mesh.vx,
                     d,
                     target_flux,
-                    method="center",
+                    method=self.distribution_integration,
                     vth=self.vth,
                 )
             self.boundary_normalization_scale = float(ratio)
@@ -1506,16 +1551,26 @@ class KineticH2:
         # sigmav_cx does not handle neutral energies below 0.1 eV or above 20 keV
         self.Internal.EH2_P = np.clip(self.Internal.EH2_P, 0.1, 2.0e4)
 
-        # Compute Maxwellian H2 distribution at the wall temperature (fw_hat)
         self.Internal.fw_hat = np.zeros((self.nvr, self.nvx))
-        if (np.sum(SH2_initial) > 0) | (np.sum(self.mesh.PipeDia) > 0):
-            self._debrief_msg('Computing fw_hat', 1)
-            vx_shift = np.array([0.0])
-            Tmaxwell = np.array([CONST.TWALL])
-            _maxwell = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, Tmaxwell, vx_shift, self.mu, 2, self.mesh.Tnorm, distribution_integration=self.distribution_integration, vdiff=self.vdiff, compensation_cache=self._pchip_maxwellian_cache, compensation_context="H2.wall")
-            self.Internal.fw_hat = _maxwell[:,:,0]
+        self._fw_hat_initialized = False
+        if np.any(SH2_initial != 0.0) or np.sum(self.mesh.PipeDia) > 0:
+            self._initialize_wall_maxwellian()
 
         return
+
+
+    def _initialize_wall_maxwellian(self):
+        self._debrief_msg('Computing fw_hat', 1)
+        vx_shift = np.array([0.0])
+        Tmaxwell = np.array([CONST.TWALL])
+        _maxwell = create_shifted_maxwellian(
+            self.mesh.vr, self.mesh.vx, Tmaxwell, vx_shift, self.mu, 2,
+            self.mesh.Tnorm, distribution_integration="center", vdiff=self.vdiff,
+            compensation_cache=self._pchip_maxwellian_cache,
+            compensation_context="H2.wall",
+        )
+        self.Internal.fw_hat = _maxwell[:, :, 0]
+        self._fw_hat_initialized = True
 
 
     def _init_protons(self):
@@ -1524,7 +1579,7 @@ class KineticH2:
         '''
 
         self._debrief_msg('Computing fi_hat', 1)
-        self.Internal.fi_hat = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, self.mesh.Ti, self.vxi, self.mu, 1, self.mesh.Tnorm, distribution_integration=self.distribution_integration, vdiff=self.vdiff, compensation_cache=self._pchip_maxwellian_cache, compensation_context="H2.init_protons")
+        self.Internal.fi_hat = create_shifted_maxwellian(self.mesh.vr, self.mesh.vx, self.mesh.Ti, self.vxi, self.mu, 1, self.mesh.Tnorm, distribution_integration="center", vdiff=self.vdiff, compensation_cache=self._pchip_maxwellian_cache, compensation_context="H2.init_protons")
 
         return
 
@@ -1663,97 +1718,37 @@ class KineticH2:
 
 
     def _init_sig_cx(self):
-        '''
-        Compute SigmaV_CX from sigma directly for present velocity space grid.
-        Charge Exchange Option A
-        '''
-
         self._debrief_msg('Computing SIG_CX', 1)
-
-        # compute SIGMA_CX * v_v at all possible relative velocities
         _Sig = np.zeros((self.nvr*self.nvx*self.nvr*self.nvx, self.ntheta))
         _Sig[:] = (self.Internal.v_v*sigma_cx_hh(self.Internal.v_v2*(CONST.H_MASS*(self.vth**2)/CONST.Q))).reshape(_Sig.shape, order='F')
-
-        # Set SIG_CX = vr' x Integral{v_v*sigma_cx} over theta=0,2pi times differential velocity space element Vr'2pidVr'*dVx'
         SIG_CX = np.zeros((self.nvr*self.nvx, self.nvr*self.nvx))
         self.Internal.SIG_CX = (self.Internal.Vr2pidVrdVx*((_Sig @ self.dtheta).reshape(self.Internal.Vr2pidVrdVx.shape, order='F'))).reshape(SIG_CX.shape, order='F')
-
-        # SIG_CX is now vr' * sigma_cx(v_v) * v_v (intergated over theta) for all possible ([vr,vx],[vr',vx'])
-
         return
-
 
     def _init_sig_h2_h2(self):
-        '''
-        Compute SIG_H2_H2 for present velocity space grid
-        '''
-
-        self._debrief_msg('Computing SIG_H_H', 1)
-
-        # Compute sigma_H2_H2 * vr2_vx2 * v_v at all possible relative velocities
-        _Sig = np.zeros((self.nvr*self.nvx*self.nvr*self.nvx, self.ntheta))
+        self._debrief_msg('Computing SIG_H2_H2', 1)
+        _Sig = np.zeros((self.nvr*self.nvx*self.nvr*self.nvx,self.ntheta))
         _Sig[:] = (self.Internal.vr2_vx2*self.Internal.v_v*sigma_el_hh_hh(self.Internal.v_v2*(CONST.H_MASS*self.mu*(self.vth**2)/CONST.Q), vis = 1)/8.0).reshape(_Sig.shape, order='F')
-
-        # Note : For viscosity, the cross section for D -> D is the same function of center of mass energy as H -> H.
-
-        # Set SIG_H2_H2 = vr' x Integral{vr2_vx2*v_v*sigma_H2_H2} over theta=0,2pi times differential velocity space element Vr'2pidVr'*dVx'
-        SIG_H2_H2 = np.zeros((self.nvr * self.nvx, self.nvr * self.nvx))
+        SIG_H2_H2 = np.zeros((self.nvr*self.nvx,self.nvr*self.nvx))
         self.Internal.SIG_H2_H2 = (self.Internal.Vr2pidVrdVx*((_Sig @ self.dtheta).reshape(self.Internal.Vr2pidVrdVx.shape, order='F'))).reshape(SIG_H2_H2.shape, order='F')
-        # SIG_H2_H2 is now vr' * sigma_H2_H2(v_v) * vr2_vx2 * v_v (intergated over theta) for all possible ([vr,vx],[vr',vx'])
-
         return
-
 
     def _init_sig_h_h2(self):
-        '''
-        Compute SIG_H2_H for present velocity space grid
-        '''
-
         self._debrief_msg('Computing SIG_H2_H', 1)
-
-        # Compute sigma_H2_H * v_v at all possible relative velocities
-        _Sig = np.zeros((self.nvr*self.nvx*self.nvr*self.nvx, self.ntheta))
+        _Sig = np.zeros((self.nvr*self.nvx*self.nvr*self.nvx,self.ntheta))
         _Sig[:] = (self.Internal.v_v*sigma_el_h_hh(self.Internal.v_v2*(0.5*CONST.H_MASS*(self.vth**2)/CONST.Q))).reshape(_Sig.shape, order='F')
-
-        # Note: using H energy here for cross-section tabulated as H -> H2
-
-        # Set SIG_H2_H = vr' x vx_vx x Integral{v_v * sigma_H2_H} over theta = 0,
-        #   2pi times differential velocity space element Vr'2pidVr'*dVx
-        SIG_H2_H = np.zeros((self.nvr*self.nvx, self.nvr*self.nvx))
+        SIG_H2_H = np.zeros((self.nvr*self.nvx,self.nvr*self.nvx))
         self.Internal.SIG_H2_H = (self.Internal.Vr2pidVrdVx*self.Internal.vx_vx*((_Sig @ self.dtheta).reshape(self.Internal.vx_vx.shape, order='F'))).reshape(SIG_H2_H.shape, order='F')
-
-        # SIG_H2_H is now vr' * vx_vx * sigma_H2_H(v_V)
-        #   (integrated over theta) for all possible ([vr, vx], [vr', vx'])
-
         return
-
 
     def _init_sig_h2_p(self):
-        '''
-        Compute SIG_H2_P for present velocity space grid
-        '''
-
         self._debrief_msg('Computing SIG_H2_P', 1)
-
-        # Compute sigma_H2_P * v_v at all possible relative velocities
         elastic_fn = degas2_elastic_p_hh if self.elastic_rate_option == "degas2" else sigma_el_p_hh
-        _Sig = np.zeros((self.nvr*self.nvx*self.nvr*self.nvx, self.ntheta))
+        _Sig = np.zeros((self.nvr*self.nvx*self.nvr*self.nvx,self.ntheta))
         _Sig[:] = (self.Internal.v_v*elastic_fn(self.Internal.v_v2*(0.5*CONST.H_MASS*(self.vth**2)/CONST.Q))).reshape(_Sig.shape, order='F')
-
-        # Note: using H energy here for cross-section tabulated as p -> H2
-
-        # Set SIG_H2_P = vr' x vx_vx x Integral{v_v * sigma_H2_P} over theta = 0,
-        #   2pi times differential velocity space element Vr'2pidVr' * dVx
-        SIG_H2_P = np.zeros((self.nvr*self.nvx, self.nvr*self.nvx))
+        SIG_H2_P = np.zeros((self.nvr*self.nvx,self.nvr*self.nvx))
         self.Internal.SIG_H2_P = (self.Internal.Vr2pidVrdVx*self.Internal.vx_vx*(_Sig @ self.dtheta).reshape(self.Internal.vx_vx.shape, order='F')).reshape(SIG_H2_P.shape, order='F')
-
-        # SIG_H2_P is now vr' * vx_vx * sigma_h2_P(v_v) * v_v (integrated over theta)
-        #   for all possible ([vr, vx], [vr', vx'])
-
         return
-
-
-    # --- Procedural ---
 
     def _compute_dynamic_internals(self, fH, fH2, nHP, THP):
         '''
@@ -1817,7 +1812,7 @@ class KineticH2:
             base_moments = integrate_distribution_moments(
                 fH[:,:,k], self.mesh.vr, self.mesh.vx, ("density", "axial_flux"),
                 dvr_vol=self.dvr_vol, dvx=self.dvx,
-                vdiff=self.vdiff, method=self.distribution_integration,
+                vdiff=self.vdiff, method="center",
             )
             self.H_Moments.nH[k] = base_moments["density"]
             if not np.isfinite(self.H_Moments.nH[k]):
@@ -1830,7 +1825,7 @@ class KineticH2:
                 fH[:,:,k], self.mesh.vr, self.mesh.vx, ("total_random_energy",),
                 dvr_vol=self.dvr_vol, dvx=self.dvx,
                 reference_velocity=reference_velocity,
-                vdiff=self.vdiff, method=self.distribution_integration,
+                vdiff=self.vdiff, method="center",
             )["total_random_energy"]
             self.H_Moments.TH[k] = (self.mu*CONST.H_MASS)*(self.vth**2)*random_energy / (3*CONST.Q*self.H_Moments.nH[k])
 
@@ -1843,10 +1838,9 @@ class KineticH2:
         '''
 
         self._debrief_msg('Computing Alpha_CX', 1)
-
         self.Internal.fHp_hat = create_shifted_maxwellian(
             self.mesh.vr, self.mesh.vx, THP, self.vxi, self.mu, 2,
-            self.mesh.Tnorm, distribution_integration=self.distribution_integration,
+            self.mesh.Tnorm, distribution_integration="center",
             vdiff=self.vdiff, compensation_cache=self._pchip_maxwellian_cache,
             compensation_context="H2.alpha_cx",
         )
@@ -1854,13 +1848,14 @@ class KineticH2:
         if self.COLLISIONS.SIMPLE_CX:
             THP_mu = np.broadcast_to(THP[None,None,:] / self.mu, (self.nvr, self.nvx, self.nx))
             self.Internal.Alpha_CX = sigmav_cx_hh(THP_mu, self.Internal.EH2_P) / self.vth
-            for k in range(self.nx):
-                self.Internal.Alpha_CX[:,:,k] *= nHP[k]
+            self.Internal.Alpha_CX *= nHP[None, None, :]
         else:
-            self.Internal.Alpha_CX = np.zeros((self.nvr, self.nvx, self.nx))
-            for k in range(self.nx):
-                Work = (self.Internal.fHp_hat[:,:,k] * nHP[k]).reshape((self.nvr*self.nvx), order='F')
-                self.Internal.Alpha_CX[:,:,k] = (self.Internal.SIG_CX @ Work).reshape((self.nvr,self.nvx), order='F')
+            work = self.Internal.fHp_hat.reshape(
+                (self.nvr * self.nvx, self.nx), order='F'
+            ) * nHP[None, :]
+            self.Internal.Alpha_CX = (
+                self.Internal.SIG_CX @ work
+            ).reshape((self.nvr, self.nvx, self.nx), order='F')
 
         return
 
@@ -1875,10 +1870,10 @@ class KineticH2:
         # Compute Alpha_H2_H for inputed fH, if it is needed and has not
         #   already been computed with the present input parameters
 
-        self.Internal.Alpha_H2_H = np.zeros((self.nvr, self.nvx, self.nx))
-        for k in range(self.nx):
-            Work = fH[:,:,k].reshape((self.nvr*self.nvx), order='F')
-            self.Internal.Alpha_H2_H[:,:,k] = (self.Internal.SIG_H2_H @ Work).reshape(self.Internal.Alpha_H2_H[:,:,k].shape, order='F')
+        work = fH.reshape((self.nvr * self.nvx, self.nx), order='F')
+        self.Internal.Alpha_H2_H = (
+            self.Internal.SIG_H2_H @ work
+        ).reshape((self.nvr, self.nvx, self.nx), order='F')
 
         return
 
@@ -1894,10 +1889,12 @@ class KineticH2:
         if self.ni_correct:
             ni = np.maximum((self.mesh.ne-nHP), 0)
 
-        self.Internal.Alpha_H2_P = np.zeros((self.nvr, self.nvx, self.nx))
-        for k in range(self.nx):
-            Work = (self.Internal.fi_hat[:,:,k]*ni[k]).reshape((self.nvr*self.nvx), order='F')
-            self.Internal.Alpha_H2_P[:,:,k] = (self.Internal.SIG_H2_P @ Work).reshape(self.Internal.Alpha_H2_P[:,:,k].shape, order='F')
+        work = self.Internal.fi_hat.reshape(
+            (self.nvr * self.nvx, self.nx), order='F'
+        ) * ni[None, :]
+        self.Internal.Alpha_H2_P = (
+            self.Internal.SIG_H2_P @ work
+        ).reshape((self.nvr, self.nvx, self.nx), order='F')
 
         return
 
@@ -1939,13 +1936,15 @@ class KineticH2:
                     Beta_CX_sum[:,:,k],
                     self.Internal.Alpha_CX[:,:,k]*results.fH2[:,:,k],
                     self.mesh.vr, self.mesh.vx, vdiff=self.vdiff,
-                    method=self.distribution_integration,
+                    method="center",
                 )
 
         # Test conservation of particles for wall collision operator
         if np.sum(self.mesh.PipeDia) > 0: #NOTE Not Tested Yet
             for k in range(0, self.nx):
-                Wall_A = results.WallH2[k]
+                Wall_A = np.sum(
+                    self.dvr_vol*((gamma_wall[:,:,k]*results.fH2[:,:,k]) @ self.dvx)
+                )
                 Wall_B = np.sum(self.dvr_vol*(Swall_sum[:,:,k] @ self.dvx))
                 if np.max(np.abs(np.array([Wall_A, Wall_B]))) > 0:
                     Wall_error[k] = np.abs(Wall_A - Wall_B)/np.max(np.abs(np.array([Wall_A, Wall_B])))
@@ -1964,7 +1963,7 @@ class KineticH2:
                             collision_freqs.H2_H2[k]*m_sums.H2_H2[:,:,k],
                             collision_freqs.H2_H2[k]*results.fH2[:,:,k],
                             self.mesh.vr, self.mesh.vx, vdiff=self.vdiff,
-                            method=self.distribution_integration,
+                            method="center",
                         )
                     else:
                         if m == 1:
@@ -1979,7 +1978,7 @@ class KineticH2:
                             collision_freqs.H2_H[k]*m_sums.H2_H[:,:,k],
                             collision_freqs.H2_H[k]*results.fH2[:,:,k],
                             self.mesh.vr, self.mesh.vx, vdiff=self.vdiff,
-                            method=self.distribution_integration,
+                            method="center",
                         )
                     else:
                         if m == 1:
@@ -1994,7 +1993,7 @@ class KineticH2:
                             collision_freqs.H2_P[k]*m_sums.H2_P[:,:,k],
                             collision_freqs.H2_P[k]*results.fH2[:,:,k],
                             self.mesh.vr, self.mesh.vx, vdiff=self.vdiff,
-                            method=self.distribution_integration,
+                            method="center",
                         )
                     else:
                         if m == 1:

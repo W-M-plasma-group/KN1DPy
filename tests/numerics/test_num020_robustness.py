@@ -55,6 +55,54 @@ def test_guard_rejects_negative_direction_violation(solver_class):
     assert coeffs.C[0, 0, 1] < 0
 
 
+@pytest.mark.parametrize("solver_class", [KineticH, KineticH2])
+def test_vectorized_mesh_coefficients_match_original_scalar_recurrence(solver_class):
+    solver = solver_class.__new__(solver_class)
+    solver.nvr, solver.nvx, solver.nx = 2, 5, 4
+    solver.mesh = SimpleNamespace(
+        x=np.array([0.0, 0.2, 0.65, 1.4]),
+        vx=np.array([-2.0, -0.7, 0.0, 0.4, 1.8]),
+    )
+    solver.vx_pos = np.flatnonzero(solver.mesh.vx > 0)
+    solver.vx_neg = np.flatnonzero(solver.mesh.vx < 0)
+    solver.Internal = SimpleNamespace(
+        Sn=np.arange(40, dtype=float).reshape(2, 5, 4) / 13,
+        fw_hat=np.arange(10, dtype=float).reshape(2, 5) / 7,
+    )
+    alpha = np.arange(40, dtype=float).reshape(2, 5, 4) / 19 + 0.3
+    source = np.array([0.2, 0.7, 0.1, 0.5])
+    if solver_class is KineticH2:
+        solver.vth = 1.7
+        actual = solver._compute_mesh_equation_coefficients(alpha, source)
+    else:
+        actual = solver._compute_mesh_equation_coefficients(alpha)
+
+    expected = [np.zeros((2, 5, 4)) for _ in range(6)]
+    Ak, Bk, Ck, Dk, Fk, Gk = expected
+    for k in range(3):
+        dx = solver.mesh.x[k + 1] - solver.mesh.x[k]
+        for j in solver.vx_pos:
+            denom = 2 * solver.mesh.vx[j] + dx * alpha[:, j, k + 1]
+            Ak[:, j, k] = (2 * solver.mesh.vx[j] - dx * alpha[:, j, k]) / denom
+            Bk[:, j, k] = dx / denom
+            if solver_class is KineticH2:
+                Fk[:, j, k] = dx * solver.Internal.fw_hat[:, j] * (source[k + 1] + source[k]) / (solver.vth * denom)
+            else:
+                Fk[:, j, k] = dx * (solver.Internal.Sn[:, j, k + 1] + solver.Internal.Sn[:, j, k]) / denom
+        for j in solver.vx_neg:
+            denom = -2 * solver.mesh.vx[j] + dx * alpha[:, j, k]
+            Ck[:, j, k + 1] = (-2 * solver.mesh.vx[j] - dx * alpha[:, j, k + 1]) / denom
+            Dk[:, j, k + 1] = dx / denom
+            if solver_class is KineticH2:
+                Gk[:, j, k + 1] = dx * solver.Internal.fw_hat[:, j] * (source[k + 1] + source[k]) / (solver.vth * denom)
+            else:
+                Gk[:, j, k + 1] = dx * (solver.Internal.Sn[:, j, k + 1] + solver.Internal.Sn[:, j, k]) / denom
+    for actual_array, expected_array in zip(
+        (actual.A, actual.B, actual.C, actual.D, actual.F, actual.G), expected
+    ):
+        np.testing.assert_array_equal(actual_array, expected_array)
+
+
 def test_positive_projection_preserves_feasible_moments_and_detects_infeasible():
     vr = np.array([0.3, 0.8])
     vx = np.array([-0.8, -0.3, 0.3, 0.8])

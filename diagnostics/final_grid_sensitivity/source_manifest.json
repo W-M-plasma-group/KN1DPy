@@ -1,0 +1,481 @@
+{
+  "files": [
+    {
+      "bytes": 3009,
+      "path": "diagnostics/final_grid_sensitivity/freeze_source.py",
+      "role": "input_or_runner",
+      "sha256": "d9d3c5e8fa8ee0fe5bb4491c8f5ac2a837a261f5187dafe1f6ec3ed4fba4c9f9"
+    },
+    {
+      "bytes": 12865,
+      "path": "diagnostics/final_grid_sensitivity/run_campaign.py",
+      "role": "input_or_runner",
+      "sha256": "8c195d5f9060b6e6fc7cfa9182058aad4e6283a411cb64a74d4300c6ac96407c"
+    },
+    {
+      "bytes": 12178,
+      "path": "diagnostics/recovery_grid_sensitivity/rerun_balance_diagnostics.py",
+      "role": "input_or_runner",
+      "sha256": "7107f4ea409ca9f8ee086fedf464eab2b3d290ac4fbd903196bcddc4efbc53d3"
+    },
+    {
+      "bytes": 14625,
+      "path": "diagnostics/recovery_grid_sensitivity/run_comparison.py",
+      "role": "input_or_runner",
+      "sha256": "f09a44b675bb11d0f29eb9f7933ca93965758250299848e65493ac5a60e21794"
+    },
+    {
+      "bytes": 13256,
+      "path": "examples/C-Mod/input/cmod_test_in.sav",
+      "role": "input_or_runner",
+      "sha256": "05fb472ffd613c9ca9a509cd09dfd3e9979db4d6282975a2d57971dadfff2994"
+    },
+    {
+      "bytes": 439,
+      "path": "examples/C-Mod/python_output/config.toml",
+      "role": "input_or_runner",
+      "sha256": "8b59688ce442fadbd2c35333c244fabc949a5f3be5814ff063920260cd7cc8ee"
+    },
+    {
+      "bytes": 0,
+      "path": "KN1DPy/__init__.py",
+      "role": "production",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "bytes": 0,
+      "path": "KN1DPy/common/__init__.py",
+      "role": "production",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "bytes": 279,
+      "path": "KN1DPy/common/constants.py",
+      "role": "production",
+      "sha256": "ffdc556d3c9d04e2563e8361a5038f4db73798dbd842583dfe7d178f675eb301"
+    },
+    {
+      "bytes": 6441,
+      "path": "KN1DPy/common/Kinetic_H.py",
+      "role": "production",
+      "sha256": "94aad5b0fd2ce39db478fe356e74d501bc60a9c7b6ac641e5dc29a769ce66b99"
+    },
+    {
+      "bytes": 8050,
+      "path": "KN1DPy/common/Kinetic_H2.py",
+      "role": "production",
+      "sha256": "b8534a21bc0fcd71d47f6e370ce1548ee3b9cda77acb207e71b7158ca0ebee8b"
+    },
+    {
+      "bytes": 48265,
+      "path": "KN1DPy/create_shifted_maxwellian.py",
+      "role": "production",
+      "sha256": "a25b76a3aea8ca7f86ac3da6633884bed0ecf6d5d0a537cabb5e201b2989598c"
+    },
+    {
+      "bytes": 74302,
+      "path": "KN1DPy/distribution_integration.py",
+      "role": "production",
+      "sha256": "233c491c22233e626f8726237795b56b124a3debc41ef0a670746411833986e0"
+    },
+    {
+      "bytes": 10057,
+      "path": "KN1DPy/interfaces/kn1d_source.py",
+      "role": "production",
+      "sha256": "818966872549abc9e4ec9aa3370bbe67766f73e0ee9980ff5ad0ff1c028fface"
+    },
+    {
+      "bytes": 39317,
+      "path": "KN1DPy/interp_fvrvxx.py",
+      "role": "production",
+      "sha256": "9682f9bad4a3604a18122c693ae1bc4b29b7a42f39f30fb2520a0e821bc8cdec"
+    },
+    {
+      "bytes": 91537,
+      "path": "KN1DPy/kinetic_h.py",
+      "role": "production",
+      "sha256": "b276a0cf1a3f933e20c57f6177074827d387d77c647f88fe75bc8dd4f1c876b3"
+    },
+    {
+      "bytes": 106300,
+      "path": "KN1DPy/kinetic_h2.py",
+      "role": "production",
+      "sha256": "77233ab5839c2bd275e5aeb510da240cc2ec205e8f878ba4b085f9d4e4ecb4db"
+    },
+    {
+      "bytes": 18360,
+      "path": "KN1DPy/kinetic_mesh.py",
+      "role": "production",
+      "sha256": "12b981aa143c1fe47fda1e35bb8d7dd06d3f841cc88544475039a32701c52c9e"
+    },
+    {
+      "bytes": 46911,
+      "path": "KN1DPy/kn1d.py",
+      "role": "production",
+      "sha256": "2c38c05bdc28efba14e5833a19d99e62061a7919a3644d98cc75dc40adbb18bd"
+    },
+    {
+      "bytes": 15630,
+      "path": "KN1DPy/kn1d_lite.py",
+      "role": "production",
+      "sha256": "6139152387a2cf38a8ff613bb5827865ebf64ee11ba408ef1d5294a3610d1f98"
+    },
+    {
+      "bytes": 3099,
+      "path": "KN1DPy/main.py",
+      "role": "production",
+      "sha256": "d42dfd106848c327680a03efafabee07ba1158e15421e4ea58e6036a2a8dfc38"
+    },
+    {
+      "bytes": 6850,
+      "path": "KN1DPy/make_dvr_dvx.py",
+      "role": "production",
+      "sha256": "c7aefabe73fdee216bc480197314fa3c62e839b4fe6d3d7eea9f4dbbff2010ac"
+    },
+    {
+      "bytes": 0,
+      "path": "KN1DPy/rates/__init__.py",
+      "role": "production",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "bytes": 0,
+      "path": "KN1DPy/rates/adas/__init__.py",
+      "role": "production",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "bytes": 5438,
+      "path": "KN1DPy/rates/adas/adas_emissivity.py",
+      "role": "production",
+      "sha256": "b36b4c7313d2f448d5cb8f10755e41c080db1a76d97d5ede51aec4b092be1cc2"
+    },
+    {
+      "bytes": 5387,
+      "path": "KN1DPy/rates/adas/adas_ionisation.py",
+      "role": "production",
+      "sha256": "da6711939182f1b9c627c0f0022ccd1499ae7dbdc9aed068dec53421372c1b7d"
+    },
+    {
+      "bytes": 262,
+      "path": "KN1DPy/rates/amjuel/__init__.py",
+      "role": "production",
+      "sha256": "13f2f15fcc27c7ac1f2d5ca261cb7cc00fd5b6b83a21600c15577f90bd683b27"
+    },
+    {
+      "bytes": 3510,
+      "path": "KN1DPy/rates/amjuel/h4.py",
+      "role": "production",
+      "sha256": "27260cdef5af70ba7b83b7f7fe932aeef6162588b4fa346d98ba615973e747d1"
+    },
+    {
+      "bytes": 3816,
+      "path": "KN1DPy/rates/amjuel/h4_ion_h0_data.py",
+      "role": "production",
+      "sha256": "3b275e57e7b2fa89a1405a71259eba5b49fdd4810fed520afeea9eef3d405735"
+    },
+    {
+      "bytes": 3407,
+      "path": "KN1DPy/rates/amjuel/h4_rec_h1s_data.py",
+      "role": "production",
+      "sha256": "cafe82e6e5e17a15b396e938f393f35cf7e4316023fdb824d1bfd90409f862be"
+    },
+    {
+      "bytes": 1568,
+      "path": "KN1DPy/rates/amjuel/sigmav_ion_h0.py",
+      "role": "production",
+      "sha256": "a324b162fa63f3ae9a7aeff4afcd075ade1ab9d96d5cd0058187a822f04ba6d8"
+    },
+    {
+      "bytes": 1828,
+      "path": "KN1DPy/rates/amjuel/sigmav_rec_h1s.py",
+      "role": "production",
+      "sha256": "89d6f6f74565748428cd6e44c05ee80c26793cf90ae2079230b318aac874a1b5"
+    },
+    {
+      "bytes": 0,
+      "path": "KN1DPy/rates/collrad/__init__.py",
+      "role": "production",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "bytes": 15972,
+      "path": "KN1DPy/rates/collrad/collrad_sigmav_ion_h0.py",
+      "role": "production",
+      "sha256": "081d1eca0b1362943bf70a7f51178bc198fc8e53fca8eaa73fa5a424e5ccae86"
+    },
+    {
+      "bytes": 0,
+      "path": "KN1DPy/rates/degas2/__init__.py",
+      "role": "production",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "bytes": 12565,
+      "path": "KN1DPy/rates/degas2/degas2_rates.py",
+      "role": "production",
+      "sha256": "b86fdebdcad4cc5a9b563bc01c37e0b9b3fde15f2f2046d9cd4237f7537c9ac8"
+    },
+    {
+      "bytes": 7499,
+      "path": "KN1DPy/rates/degas2/export_degas2_rates.py",
+      "role": "production",
+      "sha256": "62a947b22912af418aa242d542a325744ec5c87210d5af39afe4a43c40f6bbc5"
+    },
+    {
+      "bytes": 448,
+      "path": "KN1DPy/rates/hydhel/__init__.py",
+      "role": "production",
+      "sha256": "9155b14a5a6e838d7e3305cc62a8fdb097f7951882e2a2c6c89adad75c091887"
+    },
+    {
+      "bytes": 1470,
+      "path": "KN1DPy/rates/hydhel/h1_cx_h0_data.py",
+      "role": "production",
+      "sha256": "0caadce5f5122549ad525fc43a30877e25656313eb5cee44b52ca2ae48ff26a3"
+    },
+    {
+      "bytes": 918,
+      "path": "KN1DPy/rates/hydhel/h2_cx_h0_data.py",
+      "role": "production",
+      "sha256": "92f534b7963ea4ebbe66c189d9c6eb3fbb089b66b18dd2fe620e6ae426c4960c"
+    },
+    {
+      "bytes": 3743,
+      "path": "KN1DPy/rates/hydhel/h3_cx_h0_data.py",
+      "role": "production",
+      "sha256": "b3ef4ecc87b69790b44332b15187c23579a2992417f53dc1d4675162c75bb236"
+    },
+    {
+      "bytes": 5583,
+      "path": "KN1DPy/rates/hydhel/sigma_cx_h0.py",
+      "role": "production",
+      "sha256": "fc9f102c05b13404c60bd46725c7fc1bebdf99ba791a8e348acb6342e44eb811"
+    },
+    {
+      "bytes": 3609,
+      "path": "KN1DPy/rates/hydhel/sigmav_cx_h0.py",
+      "role": "production",
+      "sha256": "0e8a4f47668743afdaa97fd32a61a901bac3169629185375e21d57e7f878edcc"
+    },
+    {
+      "bytes": 0,
+      "path": "KN1DPy/rates/janev/__init__.py",
+      "role": "production",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "bytes": 1946,
+      "path": "KN1DPy/rates/janev/sigma_cx_h0.py",
+      "role": "production",
+      "sha256": "242ec05dc686865708c62463405552a91210dfcbe4de252467dc771fcd82f748"
+    },
+    {
+      "bytes": 931,
+      "path": "KN1DPy/rates/janev/sigma_cx_hh.py",
+      "role": "production",
+      "sha256": "8ededd676194c7991541ea7c9b1c99ddd4523fee5672d5a8942f6f3b94ae7c5b"
+    },
+    {
+      "bytes": 1467,
+      "path": "KN1DPy/rates/janev/sigma_el_h_h.py",
+      "role": "production",
+      "sha256": "b0a03f47b19bbc7033a400cbbab5d3d76191902eee058ff09c4ea63a42b6d2b0"
+    },
+    {
+      "bytes": 1105,
+      "path": "KN1DPy/rates/janev/sigma_el_h_hh.py",
+      "role": "production",
+      "sha256": "ca2949f88a5312533f62594e4bdf13a311b1838f093cc6eec9536a4503f1c096"
+    },
+    {
+      "bytes": 1654,
+      "path": "KN1DPy/rates/janev/sigma_el_hh_hh.py",
+      "role": "production",
+      "sha256": "cfc09c587c7af9d3240d41b910b4f0b27007cf9f5c808c00550b685b89272dbc"
+    },
+    {
+      "bytes": 1556,
+      "path": "KN1DPy/rates/janev/sigma_el_p_h.py",
+      "role": "production",
+      "sha256": "04962fa93f77c652610ac10a214b65a3a29108adcb2c3346b909553afebccfc8"
+    },
+    {
+      "bytes": 1184,
+      "path": "KN1DPy/rates/janev/sigma_el_p_hh.py",
+      "role": "production",
+      "sha256": "840678804889cc36b247e580e312cf55ae167c05057c9e1d50ad6013b9926071"
+    },
+    {
+      "bytes": 3785,
+      "path": "KN1DPy/rates/janev/sigmav_cx_h0.py",
+      "role": "production",
+      "sha256": "8a7829191d21b3018a5fdef3793ef3155586f654ca1cc3d9b1db96714c906a34"
+    },
+    {
+      "bytes": 3801,
+      "path": "KN1DPy/rates/janev/sigmav_cx_hh.py",
+      "role": "production",
+      "sha256": "b3689b42f3642344da42f8bc480b60cb122583508e85673b14b4df07826433fa"
+    },
+    {
+      "bytes": 1012,
+      "path": "KN1DPy/rates/janev/sigmav_h1s_h1s_hh.py",
+      "role": "production",
+      "sha256": "fb230b1fa4fc8defd526932d522d1542801de130a48d7f1546023da8577ce41f"
+    },
+    {
+      "bytes": 1042,
+      "path": "KN1DPy/rates/janev/sigmav_h1s_h2s_hh.py",
+      "role": "production",
+      "sha256": "03d9ff1d6c21866310d6923a8c2da56bcacb1075c57bf5894fe0707b4699e0a1"
+    },
+    {
+      "bytes": 1042,
+      "path": "KN1DPy/rates/janev/sigmav_h1s_hn3_hh.py",
+      "role": "production",
+      "sha256": "511b8e85944d44eee2bd2d5f99536d3430399a8f5a76aa37e1e86c8e8de46bd9"
+    },
+    {
+      "bytes": 1066,
+      "path": "KN1DPy/rates/janev/sigmav_h1s_hn_hp.py",
+      "role": "production",
+      "sha256": "5f3b96a4647c4366c0cc472e689b801d1c1b4417741e4ac3ef7f16396c8c0c5a"
+    },
+    {
+      "bytes": 1041,
+      "path": "KN1DPy/rates/janev/sigmav_h2p_h2s_hh.py",
+      "role": "production",
+      "sha256": "a4c1085586ec367940917ac4e57db1b466e9f042bf3573764e1536f381e247e4"
+    },
+    {
+      "bytes": 956,
+      "path": "KN1DPy/rates/janev/sigmav_ion_h0.py",
+      "role": "production",
+      "sha256": "247a89445f895cc642d6cbdf67cdafd863a7403be28792049941d9ce712c4799"
+    },
+    {
+      "bytes": 959,
+      "path": "KN1DPy/rates/janev/sigmav_ion_hh.py",
+      "role": "production",
+      "sha256": "fb4a6843f2b94659b946b42baf5832a44ecdefd24bb574dfd9703a6f131e6960"
+    },
+    {
+      "bytes": 1037,
+      "path": "KN1DPy/rates/janev/sigmav_p_h1s_hh.py",
+      "role": "production",
+      "sha256": "bed2f4f33723430470a64436f6fcfb65bc2f5383452de2d4d8d13bcc751bd1d4"
+    },
+    {
+      "bytes": 1029,
+      "path": "KN1DPy/rates/janev/sigmav_p_h1s_hp.py",
+      "role": "production",
+      "sha256": "bb16a5c8027022dab61ec54daaf50a94c94a10757d08a2e8c2c0120d2b87bd4d"
+    },
+    {
+      "bytes": 1008,
+      "path": "KN1DPy/rates/janev/sigmav_p_hn2_hp.py",
+      "role": "production",
+      "sha256": "1c33e2cbafd0952d570396f2d67986eb464c4c4ba48d2b4142db921b57d11022"
+    },
+    {
+      "bytes": 975,
+      "path": "KN1DPy/rates/janev/sigmav_p_p_hp.py",
+      "role": "production",
+      "sha256": "0b6d3a43c9d48054f1b6b426fcb73810aa7c2b0f9655fb8ba15904517fc53354"
+    },
+    {
+      "bytes": 811,
+      "path": "KN1DPy/rates/janev/sigmav_rec_h1s.py",
+      "role": "production",
+      "sha256": "a2d800be00dc710fdab1c0380bce97e000c398c42f5ff111edf94cf8621e5e31"
+    },
+    {
+      "bytes": 0,
+      "path": "KN1DPy/rates/johnson_hinnov/__init__.py",
+      "role": "production",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "bytes": 30065,
+      "path": "KN1DPy/rates/johnson_hinnov/johnson_hinnov.py",
+      "role": "production",
+      "sha256": "35a2e374e3bcf87529fb220f1ee891a3b4bac4106f05f98e6bd4020676b39ea1"
+    },
+    {
+      "bytes": 469,
+      "path": "KN1DPy/sidewall.py",
+      "role": "production",
+      "sha256": "846535a6d65f1b4bfbf6882bdd755e66040a2510b1e0c96f6481128d45190456"
+    },
+    {
+      "bytes": 12139,
+      "path": "KN1DPy/utils.py",
+      "role": "production",
+      "sha256": "7de93521ed4567e2039650382f8d2efae82abeb270bad9bf92671189864d3a30"
+    },
+    {
+      "bytes": 5168,
+      "path": "KN1DPy/velocity_grid_diagnostics.py",
+      "role": "production",
+      "sha256": "fad7c14dcccb88a99a270ed0135172f937167d7a334604b4e191b2f960406e5a"
+    }
+  ],
+  "frozen_utc": "2027-01-01T22:26:44.711518+00:00",
+  "git_head": "3ce6fa32c2b688a958d2b4193565af4eab5f44d7",
+  "git_status_at_freeze": [
+    " M KN1DPy/distribution_integration.py",
+    " M KN1DPy/interp_fvrvxx.py",
+    " M KN1DPy/kinetic_h.py",
+    " M KN1DPy/kinetic_h2.py",
+    " M KN1DPy/kn1d.py",
+    " M tests/numerics/test_distribution_integration.py",
+    " M tests/numerics/test_kinetic_transport.py",
+    " M tests/numerics/test_num020_quadrature_comparison.py",
+    " M tests/numerics/test_num020_robustness.py",
+    "?? KN1DPy.zip",
+    "?? KN1DPy/sidewall.py",
+    "?? NUMERICAL_ARCHITECTURE_RECOVERY_REPORT.md",
+    "?? PHASE3_FACTORIZED_CX_GAIN_VALIDATION.md",
+    "?? PHASE3_FULL_CX_CONSERVATION_INVESTIGATION.md",
+    "?? PHASE3_FULL_CX_GAIN_REPRESENTATION_INVESTIGATION.md",
+    "?? PHASE3_FULL_CX_SOLVER_COMPARISON.md",
+    "?? PHASE3_FULL_CX_VERIFICATION_REPORT.md",
+    "?? PRE_COMMIT_CODE_QUALITY_REVIEW.md",
+    "?? diagnostics/",
+    "?? scripts.zip",
+    "?? scripts/benchmark_blocked_collision_kernels.py",
+    "?? scripts/benchmark_collision_kernel_memory.py",
+    "?? scripts/benchmark_interp_fvrvxx_spatial.py",
+    "?? scripts/benchmark_molecular_beta_vectorization.py",
+    "?? scripts/benchmark_simple_cx_gain.py",
+    "?? scripts/benchmark_v07_elastic_contractions.py",
+    "?? scripts/benchmark_vectorized_mesh_coefficients.py",
+    "?? scripts/f2d2_direct_remapping_comparison.py",
+    "?? scripts/f2d2_energy_convention_compensation_assessment.py",
+    "?? scripts/f2d2_r3_direct_remapping_assessment.py",
+    "?? scripts/f2d2_targeted_energy_grid_assessment.py",
+    "?? task_BC_review.txt",
+    "?? tests.zip",
+    "?? tests/numerics/test_boundary_normalization_paths.py",
+    "?? tests/test_batched_center_density.py",
+    "?? tests/test_cx_generation_loop.py",
+    "?? tests/test_full_cx_conservation_diagnostics.py",
+    "?? tests/test_full_cx_hybrid.py",
+    "?? tests/test_molecular_beta_vectorization.py",
+    "?? tests/test_sidewall_vectorization.py",
+    "?? tests/test_simplified_cx_hybrid.py"
+  ],
+  "manifest_sha256": "7fd3cf9fd003a5c9c9d92911446ee9973bf2dafbb80faabee43d13700ac5e8ad",
+  "numpy": "2.5.4",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "production_source_sha256": "35e3023579973056b40b7bddaa7947ff2758ce77adbc981a7d84deba2c35c000",
+  "python": "3.13.14 (tags/v3.13.14:fd17997, Jun 10 2026, 13:03:48) [MSC v.1944 64 bit (AMD64)]",
+  "scipy": "1.18.1",
+  "thread_environment": {
+    "MKL_NUM_THREADS": null,
+    "NUMEXPR_NUM_THREADS": null,
+    "OMP_NUM_THREADS": null,
+    "OPENBLAS_NUM_THREADS": null
+  }
+}

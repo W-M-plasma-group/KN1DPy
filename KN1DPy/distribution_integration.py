@@ -11,6 +11,20 @@ def integrate_center_distribution(distribution, radial_weights, axial_weights):
     return np.sum(radial_weights * (distribution @ axial_weights))
 
 
+def integrate_center_distribution_batch(distributions, radial_weights, axial_weights):
+    """Return CENTER density integrals for a batch shaped (vr, vx, position)."""
+    axial_integrals = np.matmul(distributions.transpose(2, 0, 1), axial_weights)
+    return np.sum(radial_weights[None, :] * axial_integrals, axis=1)
+
+
+def compute_sidewall_source(distribution, gamma_wall, fw_hat, radial_weights, axial_weights):
+    """Compute CENTER side-wall source for independent spatial positions."""
+    density = integrate_center_distribution_batch(
+        gamma_wall * distribution, radial_weights, axial_weights
+    )
+    return fw_hat[:, :, None] * density[None, None, :]
+
+
 SUPPORTED_MOMENTS = (
     "density",
     "axial_flux",
@@ -182,15 +196,21 @@ def normalize_incoming_boundary(
         return normalized, scale, float(normalized_density), float(normalized_physical_flux)
 
     source = full_distribution if full_distribution is not None else distribution
-    moments = integrate_distribution_moments(
-        source,
-        vr,
-        vx,
-        ("density", "axial_flux"),
-        vdiff=vdiff,
-        method="pchip",
-        axial_limits=(0.0, float(vdiff.vx_right_bound[-1])),
-    )
+    if full_distribution is None:
+        moments = integrate_boundary_distribution_moments(
+            distribution, np.zeros_like(distribution), vr, vx,
+            ("density", "axial_flux"), vdiff=vdiff,
+        )
+    else:
+        moments = integrate_distribution_moments(
+            source,
+            vr,
+            vx,
+            ("density", "axial_flux"),
+            vdiff=vdiff,
+            method="pchip",
+            axial_limits=(0.0, float(vdiff.vx_right_bound[-1])),
+        )
     flux = moments["axial_flux"]
     density = moments["density"]
 
@@ -206,8 +226,16 @@ def normalize_incoming_boundary(
     if not np.all(np.isfinite(normalized)):
         raise ValueError("Normalized boundary distribution must be finite")
     normalized[:, np.asarray(vx) <= 0] = 0.0
-    normalized_density = scale*density
-    normalized_physical_flux = scale*physical_flux
+    if full_distribution is None:
+        normalized_moments = integrate_boundary_distribution_moments(
+            normalized, np.zeros_like(normalized), vr, vx,
+            ("density", "axial_flux"), vdiff=vdiff,
+        )
+        normalized_density = normalized_moments["density"]
+        normalized_physical_flux = vth*normalized_moments["axial_flux"]
+    else:
+        normalized_density = scale*density
+        normalized_physical_flux = scale*physical_flux
     return normalized, scale, float(normalized_density), float(normalized_physical_flux)
 
 
@@ -243,6 +271,8 @@ class PCHIPGridData:
             0.0, self.r1, quadrature_order
         )
         self.domain_cache = {}
+        self.geometry_cache = {}
+        self.geometry_build_count = 0
 
     def x_grid(self, left, right):
         left = float(max(left, self.xleft))
@@ -322,6 +352,35 @@ class PCHIPGridData:
         )
         self.domain_cache[key] = grid
         return grid
+
+    def flattened_geometry(self, left, right):
+        left = float(max(left, self.xleft))
+        right = float(min(right, self.xright))
+        if right < left:
+            raise ValueError("Partial axial domain has no positive face overlap")
+        key = (left, right)
+        geometry = self.geometry_cache.get(key)
+        if geometry is not None:
+            return geometry
+
+        grid = self.x_grid(left, right)
+        x_points = grid[0]
+        radial_parts = (self.origin_r, self.r_interior, self.r_outer)
+        weight_parts = (grid[8], grid[6], grid[7])
+        radial, axial, weights = [], [], []
+        for radial_nodes, part_weights in zip(radial_parts, weight_parts):
+            rr, xx = np.meshgrid(radial_nodes, x_points, indexing="ij")
+            radial.append(rr.reshape(-1))
+            axial.append(xx.reshape(-1))
+            weights.append(part_weights.reshape(-1))
+        geometry = tuple(
+            np.concatenate(parts) for parts in (radial, axial, weights)
+        )
+        for array in geometry:
+            array.setflags(write=False)
+        self.geometry_cache[key] = geometry
+        self.geometry_build_count += 1
+        return geometry
 
 
 def _pchip_grid_signature(vr, vx, vdiff, quadrature_order):
@@ -680,6 +739,208 @@ class _HybridDerivative:
         return self.spline(points, nu=1)
 
 
+class HybridCXKernel:
+    """Cached, float32 physical kernel with blocked float64 contractions."""
+
+    def __init__(
+        self, transport_radial, transport_axial, representation,
+        cos_theta, angular_weights, kernel_evaluator, *, block_rows=16,
+    ):
+        self.transport_radial = np.asarray(transport_radial, dtype=float).reshape(-1)
+        self.transport_axial = np.asarray(transport_axial, dtype=float).reshape(-1)
+        self.radial_velocity = representation.radial_velocity
+        self.axial_velocity = representation.axial_velocity
+        self.weights = representation.weights
+        self.n_transport = self.transport_radial.size
+        self.n_quadrature = representation.size
+        if self.transport_axial.size != self.n_transport:
+            raise ValueError("Transport velocity coordinates must have equal sizes")
+        self.matrix = np.empty(
+            (self.n_transport, self.n_quadrature), dtype=np.float32
+        )
+        cos_theta = np.asarray(cos_theta, dtype=float).reshape(-1)
+        angular_weights = np.asarray(angular_weights, dtype=float).reshape(-1)
+        if cos_theta.size != angular_weights.size or cos_theta.size == 0:
+            raise ValueError("Angular nodes and weights must have equal nonzero sizes")
+        radial_q = self.radial_velocity[None, :]
+        axial_q = self.axial_velocity[None, :]
+        for start in range(0, self.n_transport, block_rows):
+            stop = min(start + block_rows, self.n_transport)
+            radial_i = self.transport_radial[start:stop, None]
+            axial_i = self.transport_axial[start:stop, None]
+            averaged = np.zeros((stop - start, self.n_quadrature), dtype=float)
+            for cosine, weight in zip(cos_theta, angular_weights):
+                relative_squared = (
+                    radial_i**2 + radial_q**2
+                    - 2.0 * radial_i * radial_q * cosine
+                    + (axial_i - axial_q)**2
+                )
+                averaged += weight * kernel_evaluator(relative_squared)
+            self.matrix[start:stop] = averaged
+        self.matrix.setflags(write=False)
+
+    @property
+    def memory_bytes(self):
+        return self.matrix.nbytes
+
+    def contract(self, weighted_values):
+        weighted_values = np.asarray(weighted_values, dtype=float).reshape(-1)
+        if weighted_values.size != self.n_quadrature:
+            raise ValueError("Weighted quadrature values do not match the kernel")
+        result = np.empty(self.n_transport, dtype=float)
+        for start in range(0, self.n_transport, 16):
+            stop = min(start + 16, self.n_transport)
+            result[start:stop] = self.matrix[start:stop].astype(float) @ weighted_values
+        return result
+
+
+class HybridQuadratureRepresentation:
+    """Immutable weighted samples from one hybrid reconstruction state."""
+
+    def __init__(
+        self, radial_velocity, axial_velocity, weights, values, *,
+        shared_geometry=False, _copy_values=True,
+    ):
+        arrays = []
+        for index, (source, share) in enumerate(zip(
+            (radial_velocity, axial_velocity, weights, values),
+            (shared_geometry, shared_geometry, shared_geometry, False),
+        )):
+            if share:
+                if (
+                    not isinstance(source, np.ndarray)
+                    or source.dtype != np.dtype(float)
+                    or source.ndim != 1
+                    or source.flags.writeable
+                ):
+                    raise ValueError("Shared quadrature geometry must be read-only 1-D float arrays")
+                array = source
+            elif index == 3 and not _copy_values:
+                array = np.asarray(source, dtype=float).reshape(-1)
+                array.setflags(write=False)
+            else:
+                array = np.array(source, dtype=float, copy=True).reshape(-1)
+                array.setflags(write=False)
+            arrays.append(array)
+        if len({array.size for array in arrays}) != 1:
+            raise ValueError("Quadrature coordinates, weights, and values must align")
+        self.radial_velocity, self.axial_velocity, self.weights, self.values = arrays
+        weighted_values = self.weights * self.values
+        weighted_values.setflags(write=False)
+        self.weighted_values = weighted_values
+
+    @property
+    def size(self):
+        return self.weighted_values.size
+
+    def integrate(self, coefficient=1.0):
+        """Integrate a coefficient evaluated at the stored quadrature coordinates."""
+        if callable(coefficient):
+            coefficient = coefficient(self.radial_velocity, self.axial_velocity)
+        coefficient = np.asarray(coefficient, dtype=float)
+        try:
+            coefficient = np.broadcast_to(coefficient, self.weighted_values.shape)
+        except ValueError as error:
+            raise ValueError("Coefficient must broadcast to the quadrature samples") from error
+        return float(np.sum(coefficient * self.weighted_values))
+
+    def contract(self, kernel):
+        """Contract a supplied kernel whose final axis indexes quadrature samples."""
+        kernel = np.asarray(kernel)
+        if kernel.ndim == 0 or kernel.shape[-1] != self.size:
+            raise ValueError("Kernel final axis must match the quadrature sample count")
+        return np.tensordot(kernel, self.weighted_values, axes=([-1], [0]))
+
+    def bilinear(self, kernel):
+        """Evaluate weighted self-collision contractions for a supplied kernel."""
+        kernel = np.asarray(kernel)
+        if kernel.ndim < 2 or kernel.shape[-2:] != (self.size, self.size):
+            raise ValueError("Kernel final two axes must match the quadrature sample count")
+        return np.einsum(
+            "i,...ij,j->...", self.weighted_values, kernel, self.weighted_values,
+            optimize=True,
+        )
+
+    def moments(self, moment_names, reference_velocity=0.0):
+        moment_names = _validate_moment_names(moment_names)
+        if reference_velocity is None and set(moment_names).intersection((
+            "axial_second_centered", "total_random_energy", "axial_energy_flux"
+        )):
+            density = self.integrate()
+            if density == 0.0 or not np.isfinite(density):
+                raise ValueError("Cannot derive reference velocity from zero or nonfinite density")
+            reference_velocity = self.integrate(lambda r, x: x) / density
+        elif reference_velocity is None:
+            reference_velocity = 0.0
+        result = {}
+        for name in moment_names:
+            if name == "density":
+                coefficient = 1.0
+            elif name == "axial_flux":
+                coefficient = self.axial_velocity
+            elif name == "radial_second":
+                coefficient = self.radial_velocity**2
+            elif name == "axial_second":
+                coefficient = self.axial_velocity**2
+            elif name == "axial_second_centered":
+                coefficient = (self.axial_velocity - reference_velocity)**2
+            elif name == "total_random_energy":
+                coefficient = self.radial_velocity**2 + (self.axial_velocity - reference_velocity)**2
+            elif name == "axial_energy_flux":
+                delta = self.axial_velocity - reference_velocity
+                coefficient = (self.radial_velocity**2 + delta**2) * delta
+            else:
+                coefficient = np.hypot(self.radial_velocity, self.axial_velocity)
+            result[name] = self.integrate(coefficient)
+        return result
+
+
+def factorized_hybrid_product(first, second):
+    """Return the pointwise product of two factors on identical hybrid geometry.
+
+    Inputs may be ``HybridQuadratureRepresentation`` instances or objects that
+    provide ``quadrature_representation()``. Passing an existing representation
+    avoids repeating its PCHIP reconstruction, so a background factor can be
+    reused across generation-dependent products.
+    """
+    representations = []
+    for factor in (first, second):
+        if isinstance(factor, HybridQuadratureRepresentation):
+            representation = factor
+        else:
+            make_representation = getattr(factor, "quadrature_representation", None)
+            if not callable(make_representation):
+                raise TypeError(
+                    "Factors must be hybrid quadrature representations or "
+                    "provide quadrature_representation()"
+                )
+            representation = make_representation()
+            if not isinstance(representation, HybridQuadratureRepresentation):
+                raise TypeError("quadrature_representation() returned an unsupported type")
+        representations.append(representation)
+
+    left, right = representations
+    geometry_matches = all(
+        left_values is right_values or np.array_equal(left_values, right_values)
+        for left_values, right_values in zip(
+            (left.radial_velocity, left.axial_velocity, left.weights),
+            (right.radial_velocity, right.axial_velocity, right.weights),
+        )
+    )
+    if not geometry_matches:
+        raise ValueError("Factor representations must have identical hybrid quadrature geometry")
+
+    product_values = left.values * right.values
+    return HybridQuadratureRepresentation(
+        left.radial_velocity,
+        left.axial_velocity,
+        left.weights,
+        product_values,
+        shared_geometry=True,
+        _copy_values=False,
+    )
+
+
 class PCHIPDistribution:
     """Accepted limited-face PCHIP reconstruction and moment integrator."""
 
@@ -893,6 +1154,38 @@ class PCHIPDistribution:
             s = self.rface-r
             return float(axial[-1] + outer_d[0] / (2*h) * (s*s-h*h))
         return float(np.asarray(spline(r)).reshape(-1)[0])
+
+    def quadrature_representation(self, axial_left=None, axial_right=None):
+        """Snapshot this reconstruction at its existing hybrid quadrature points."""
+        left = self.xleft if axial_left is None else max(axial_left, self.xleft)
+        right = self.xright if axial_right is None else min(axial_right, self.xright)
+        if right < left:
+            raise ValueError("Partial axial domain has no positive face overlap")
+        self._prepare_x_grid(left, right)
+        self._setup_radial()
+
+        origin_a, origin_c = self.origin_coeff
+        origin_values = (
+            origin_a[None, :]
+            + origin_c[None, :] * self.grid_data.origin_r[:, None]**2
+        )
+        interior_values = self.radial_spline(self.grid_data.r_interior)
+        outer_a, outer_b, outer_c = self.outer_coeff
+        outer_values = (
+            outer_a[None, :]
+            + self.grid_data.r_outer[:, None] * outer_b[None, :]
+            + self.grid_data.r_outer[:, None]**2 * outer_c[None, :]
+        )
+
+        radial, axial, weights = self.grid_data.flattened_geometry(left, right)
+        values = np.concatenate((
+            origin_values.reshape(-1),
+            interior_values.reshape(-1),
+            outer_values.reshape(-1),
+        ))
+        return HybridQuadratureRepresentation(
+            radial, axial, weights, values, shared_geometry=True,
+        )
 
     def moments(self, moment_names=("density", "axial_flux", "radial_second", "axial_second"),
                 axial_left=None, axial_right=None, reference_velocity=0.0):
@@ -1280,6 +1573,112 @@ def relative_particle_conservation_error(
     if scale == 0.0:
         return 0.0
     return abs(gain_density - loss_density) / scale
+
+
+class _BoundaryHalfSpaceDifferentials:
+    """Velocity-face view clipped at the physical axial boundary."""
+
+    def __init__(self, vdiff, indices, positive):
+        self.vr_left_bound = vdiff.vr_left_bound
+        self.vr_right_bound = vdiff.vr_right_bound
+        self.vx_left_bound = np.asarray(vdiff.vx_left_bound)[indices].copy()
+        self.vx_right_bound = np.asarray(vdiff.vx_right_bound)[indices].copy()
+        if positive:
+            self.vx_left_bound[0] = 0.0
+        else:
+            self.vx_right_bound[-1] = 0.0
+
+
+def integrate_boundary_distribution_moments(
+    incoming_distribution,
+    returning_distribution,
+    vr,
+    vx,
+    moment_names,
+    *,
+    vdiff,
+    incoming_full_distribution=None,
+    return_components=False,
+):
+    """Integrate independent incoming and returning PCHIP populations at a wall.
+
+    The returning reconstruction uses only negative-axial-velocity samples and
+    terminates at the physical endpoint ``vx=0``. A supplied incoming parent
+    distribution is integrated with the same full-grid, positive-half-space
+    representation used by incoming-boundary normalization.
+    """
+    moment_names = _validate_moment_names(moment_names)
+    vr = np.asarray(vr)
+    vx = np.asarray(vx)
+    incoming_distribution = np.asarray(incoming_distribution)
+    returning_distribution = np.asarray(returning_distribution)
+    expected_shape = (vr.size, vx.size)
+    if incoming_distribution.shape != expected_shape or returning_distribution.shape != expected_shape:
+        raise ValueError("Boundary populations must match the velocity-grid shape")
+    if vdiff is None:
+        raise ValueError("Boundary PCHIP integration requires vdiff")
+
+    positive = np.flatnonzero(vx > 0.0)
+    negative = np.flatnonzero(vx < 0.0)
+
+    def integrate_side(population, indices, is_positive, full_parent=None, names=None, reference=0.0):
+        names = moment_names if names is None else names
+        if full_parent is not None:
+            return integrate_distribution_moments(
+                full_parent, vr, vx, names, vdiff=vdiff, method="pchip",
+                axial_limits=(0.0, float(vdiff.vx_right_bound[-1])),
+                reference_velocity=reference,
+            )
+        if indices.size == 0:
+            return {name: 0.0 for name in names}
+        side_vdiff = _BoundaryHalfSpaceDifferentials(vdiff, indices, is_positive)
+        return integrate_distribution_moments(
+            population[:, indices], vr, vx[indices], names,
+            vdiff=side_vdiff, method="pchip", reference_velocity=reference,
+        )
+
+    incoming_parent = None
+    if incoming_full_distribution is not None:
+        incoming_parent = np.asarray(incoming_full_distribution)
+        if incoming_parent.shape != expected_shape:
+            raise ValueError("Full incoming parent must match the velocity-grid shape")
+    density_flux_names = ("density", "axial_flux")
+    incoming_base = integrate_side(
+        incoming_distribution, positive, True, incoming_parent, density_flux_names,
+    )
+    returning_base = integrate_side(
+        returning_distribution, negative, False, None, density_flux_names,
+    )
+    total_density = incoming_base["density"] + returning_base["density"]
+    reference = (
+        (incoming_base["axial_flux"] + returning_base["axial_flux"]) / total_density
+        if total_density != 0.0 else 0.0
+    )
+    incoming_components = dict(incoming_base)
+    returning_components = dict(returning_base)
+    base = {
+        "density": total_density,
+        "axial_flux": incoming_base["axial_flux"] + returning_base["axial_flux"],
+    }
+    remaining = tuple(name for name in moment_names if name not in base)
+    if remaining:
+        incoming_extra = integrate_side(
+            incoming_distribution, positive, True, incoming_parent, remaining, reference,
+        )
+        returning_extra = integrate_side(
+            returning_distribution, negative, False, None, remaining, reference,
+        )
+        incoming_components.update(incoming_extra)
+        returning_components.update(returning_extra)
+        base.update({name: incoming_extra[name] + returning_extra[name] for name in remaining})
+    total = {name: base[name] for name in moment_names}
+    if return_components:
+        return {
+            "incoming": {name: incoming_components[name] for name in moment_names},
+            "returning": {name: returning_components[name] for name in moment_names},
+            "total": total,
+        }
+    return total
 
 
 def integrate_half_space_flux(

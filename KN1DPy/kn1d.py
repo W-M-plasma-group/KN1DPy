@@ -105,10 +105,13 @@ def coupled_wall_particle_balance(
     wall_source_integral,
     prescribed_molecular_incoming_flux,
 ):
-    """Return center-discretized wall balance and source adjustment.
+    """Return the coupled wall balance and source adjustment.
 
-    All flux arguments are positive magnitudes; ``prescribed_molecular_incoming_flux``
-    is retained separately from the discrete incoming flux used in the balance.
+    The incoming and outgoing flux arguments are positive magnitudes evaluated at
+    the external boundary with the selected distribution-integration method. The
+    prescribed molecular incoming flux is retained separately from the evaluated
+    incoming flux used by the balance. Internal CENTER wall recycling and source
+    normalization are handled by the species solvers, not by this balance helper.
     """
     molecular_incoming_flux = float(molecular_incoming_flux)
     molecular_outgoing_flux = float(molecular_outgoing_flux)
@@ -347,10 +350,10 @@ def kn1d(x, xlimiter, xsep, GaugeH2, mu, Ti, Te, n, vxi, LC, PipeDia,
             the loop cycling between two nearly identical states without ever meeting
             `truncate`. A warning is printed if the cap is reached.
         distribution_integration : {"center", "pchip"}, optional
-            Selects final H/H2 physical moments and, for H2, molecular boundary
-            normalization when a compatible smooth parent is explicitly supplied.
-            It also selects compensation for Maxwellian construction and velocity
-            remapping. Missing parents use center boundary normalization.
+            Selects final H/H2 physical moments and molecular boundary
+            normalization, including one-sided PCHIP normalization when no smooth
+            parent is supplied. It also selects compensation for Maxwellian
+            construction and velocity remapping.
             Discrete transport, coupled wall particle accounting, internal
             kinetic moments, and collisions remain center-based. Default is
             "center".
