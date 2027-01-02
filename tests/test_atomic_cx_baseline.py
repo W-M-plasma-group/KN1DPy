@@ -945,8 +945,27 @@ def test_full_cx_particle_momentum_energy_legacy_baseline(monkeypatch):
         m_sums,
     )
     np.testing.assert_allclose(solver.Output.RxHCX, np.zeros(1), rtol=0.0, atol=1e-30)
+    energy_prefactor = (
+        0.5 * solver.mu * CONST.H_MASS * solver.vth**3
+    )
+    energy_weights = differential.dvr_vol[:, None] * differential.dvx[None, :]
+    energy_kernel = solver.Internal.vr2vx2[:, :, 0]
+    gain_energy_scale = energy_prefactor * np.sum(
+        np.abs(energy_kernel * beta[:, :, 0]) * energy_weights
+    )
+    loss_energy_scale = energy_prefactor * np.sum(
+        np.abs(
+            energy_kernel
+            * solver.Internal.Alpha_CX[:, :, 0]
+            * fH[:, :, 0]
+        ) * energy_weights
+    )
+    cancellation_roundoff = np.finfo(float).eps * (
+        gain_energy_scale + loss_energy_scale
+    )
     np.testing.assert_allclose(
         solver.Output.EHCX,
         np.array([7.146392602731038e-19]),
-        rtol=2e-12,
+        rtol=0.0,
+        atol=cancellation_roundoff,
     )

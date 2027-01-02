@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -10,7 +11,7 @@ from scripts.investigate_num020_positivity import (
     capture_h2_boundary_diagnostics,
     install_wall_balance_capture,
 )
-from scripts.num020_quadrature_comparison import CAPTURE
+CAPTURE = Path(__file__).resolve().parent / "fixtures" / "num020_velocity_grid.npz"
 
 
 def test_boundary_capture_retains_parent_samples_and_fluxes(tmp_path):
