@@ -18,7 +18,6 @@ from KN1DPy.distribution_integration import (
     validate_distribution_integration_method,
 )
 from scripts.num020_quadrature_comparison import (
-    CAPTURE,
     MOLECULAR_MASS,
     REFERENCE_MASS,
     TNORM_EV,
@@ -30,6 +29,9 @@ from scripts.num020_quadrature_comparison import (
     center_moments,
     normalized_maxwellian,
 )
+
+FIXTURE_DIR = Path(__file__).resolve().parents[1] / "fixtures"
+CAPTURE = FIXTURE_DIR / "num020_velocity_grid.npz"
 
 
 def test_integration_method_validation_rejects_unknown():
@@ -837,17 +839,15 @@ def test_fourth_power_total_energy_expression_fails_direct_comparison(retained_g
 
 @pytest.mark.parametrize("species",("H","H2"))
 def test_saved_production_total_energy_flux_uses_direct_center_integral(species):
-    base=Path(__file__).resolve().parents[2]
-    run=base/"Results"/"step3b_3c1_activated"/"C_Mod"/"center"
-    capture=run/"raw"/f"KN1D_{species}.npz"
-    grid=base/"Results"/"step3b_3c1_activated"/"C_Mod"/"center"/("H_grid.npz" if species=="H" else "H2_grid.npz")
-    with np.load(capture) as raw,np.load(grid) as grids,np.load(run/"raw"/"KN1D_input.npz") as input_data:
-        f=raw[f"f{species}"];vr=grids["vr"].copy();vx=grids["vx"].copy();vth=float(grids["vth"])
-        mu=int(input_data["mu"].item())
+    with np.load(FIXTURE_DIR / "cmod_center_energy_flux_planes.npz") as data:
+        f = data[f"f{species}"]
+        vr = data[f"vr{species}"].copy()
+        vx = data[f"vx{species}"].copy()
+        vth = float(data[f"vth{species}"].item())
+        mu = int(data["mu"].item())
     vdiff=VSpace_Differentials(vr,vx)
     mass=(mu*CONST.H_MASS) if species=="H" else (2*mu*CONST.H_MASS)
-    plane_indices=(0,max(1,f.shape[2]//2),f.shape[2]-1)
-    for k in plane_indices:
+    for k in range(f.shape[2]):
         direct=(mass/2)*vth**3*np.sum(
             vdiff.dvr_vol[:,None]*f[:,:,k]*(vx[None,:]*(vr[:,None]**2+vx[None,:]**2))*vdiff.dvx[None,:]
         )
@@ -922,15 +922,10 @@ def test_coupled_wall_particle_balance_rejects_signed_outgoing_flux():
 
 
 def test_retained_signed_h_distribution_is_reconstructed_without_clipping():
-    base = __file__
-    from pathlib import Path
-    root = Path(base).resolve().parents[2]
-    capture = root / "Results" / "production_distribution_benchmarks" / "C_Mod" / "standard" / "raw" / "KN1D_H.npz"
-    grid = root / "Results" / "production_distribution_benchmarks" / "C_Mod" / "standard" / "H_grid.npz"
-    with np.load(capture) as raw, np.load(grid) as grids:
-        f = raw["fH"][:, :, 0]
-        vr = grids["vr"].copy()
-        vx = grids["vx"].copy()
+    with np.load(FIXTURE_DIR / "production_h_first_plane.npz") as data:
+        f = data["fH"][:, :, 0]
+        vr = data["vr"].copy()
+        vx = data["vx"].copy()
     vdiff = VSpace_Differentials(vr, vx)
     moments = integrate_distribution_moments(
         f, vr, vx,

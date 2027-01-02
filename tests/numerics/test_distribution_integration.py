@@ -1050,13 +1050,16 @@ def test_production_shaped_kernel_contraction_preserves_fortran_node_order():
                 + np.cos((node + 1) * representation.axial_velocity[None, :] * 2e-3
                          + representation.radial_velocity[None, :] * 3e-3)
             )
-            direct_chunk = np.sum(kernel * weighted[None, :], axis=1)
+            terms = kernel * weighted[None, :]
+            direct_chunk = np.sum(terms, axis=1)
             output[start:start + kernel.shape[0]] = direct_chunk
             expected_matrix[flat_nodes % nvr, flat_nodes // nvr] = direct_chunk
-            np.testing.assert_allclose(
-                representation.contract(kernel), output[start:start + kernel.shape[0]],
-                rtol=2e-14, atol=2e-14,
-            )
+            contracted = representation.contract(kernel)
+            summation_depth = int(np.ceil(np.log2(terms.shape[1])))
+            eps = np.finfo(float).eps
+            gamma_depth = (summation_depth * eps) / (1.0 - summation_depth * eps)
+            roundoff_bound = 2.0 * gamma_depth * np.sum(np.abs(terms), axis=1)
+            assert np.all(np.abs(contracted - direct_chunk) <= roundoff_bound)
         direct_matrix = output.reshape((nvr, nvx), order="F")
         np.testing.assert_allclose(direct_matrix, expected_matrix, rtol=0.0, atol=0.0)
 
